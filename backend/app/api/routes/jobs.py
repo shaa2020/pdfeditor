@@ -21,6 +21,7 @@ from app.schemas import (
     FindReplaceIn,
     IdsIn,
     ItemUpdateIn,
+    ProcessIn,
     JobCreateIn,
     JobDetail,
     JobItemOut,
@@ -479,8 +480,9 @@ def preview_job(job_id: uuid.UUID, db: Session = Depends(get_db), _: User = Depe
 
 
 @router.post("/{job_id}/process", response_model=JobDetail)
-def process_job(job_id: uuid.UUID, request: Request, item_ids: list[uuid.UUID] | None = None,
+def process_job(job_id: uuid.UUID, request: Request, body: ProcessIn | None = None,
                 db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    item_ids = body.item_ids if body else None
     job = get_job_or_404(db, job_id)
     if job.status == "processing":
         raise HTTPException(409, "The batch is already processing.")

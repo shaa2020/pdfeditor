@@ -1,0 +1,117 @@
+// Thin typed client for the FastAPI backend. All requests go to /api (proxied by Next.js).
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function parseError(res: Response): Promise<ApiError> {
+  let message = `Request failed (${res.status})`;
+  try {
+    const body = await res.json();
+    if (typeof body.detail === "string") message = body.detail;
+    else if (Array.isArray(body.detail)) message = body.detail.map((d: { msg: string }) => d.msg).join("; ");
+  } catch {
+    /* not json */
+  }
+  if (res.status === 413) message = "The upload is too large.";
+  return new ApiError(res.status, message);
+}
+
+export async function request<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+  const { json, headers, ...rest } = init;
+  const res = await fetch(`/api${path}`, {
+    credentials: "same-origin",
+    ...rest,
+    headers: {
+      ...(json !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...headers,
+    },
+    body: json !== undefined ? JSON.stringify(json) : rest.body,
+  });
+  if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/")) {
+    window.dispatchEvent(new CustomEvent("auth:expired"));
+  }
+  if (!res.ok) throw await parseError(res);
+  const type = res.headers.get("content-type") || "";
+  if (type.includes("application/json")) return (await res.json()) as T;
+  return (await res.blob()) as unknown as T;
+}
+
+export const api = {
+  get: <T,>(path: string) => request<T>(path),
+  post: <T,>(path: string, json?: unknown) => request<T>(path, { method: "POST", json: json ?? {} }),
+  put: <T,>(path: string, json?: unknown) => request<T>(path, { method: "PUT", json }),
+  patch: <T,>(path: string, json?: unknown) => request<T>(path, { method: "PATCH", json }),
+  delete: <T,>(path: string) => request<T>(path, { method: "DELETE" }),
+};
+
+export function qs(params: Record<string, string | number | boolean | null | undefined>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") sp.set(k, String(v));
+  }
+  const s = sp.toString();
+  return s ? `?${s}` : "";
+}
+
+/** Upload with progress reporting (fetch has no upload progress events). */
+export function uploadWithProgress<T>(
+  path: string,
+  form: FormData,
+  onProgress: (fraction: number) => void,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api${path}`);
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        /* ignore */
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body as T);
+      else {
+        const detail = (body as { detail?: string } | null)?.detail;
+        reject(new ApiError(xhr.status, typeof detail === "string" ? detail : `Upload failed (${xhr.status})`));
+      }
+    };
+    xhr.onerror = () => reject(new ApiError(0, "Network error during upload."));
+    xhr.send(form);
+  });
+}
+
+/** Trigger a browser download from an authenticated endpoint. */
+export async function download(path: string, fallbackName: string, init?: RequestInit & { json?: unknown }) {
+  const { json, ...rest } = init ?? {};
+  const res = await fetch(`/api${path}`, {
+    credentials: "same-origin",
+    ...rest,
+    headers: json !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: json !== undefined ? JSON.stringify(json) : undefined,
+  });
+  if (!res.ok) throw await parseError(res);
+  const blob = await res.blob();
+  const disposition = res.headers.get("content-disposition") || "";
+  const match = /filename\*=UTF-8''([^;]+)/.exec(disposition) || /filename="([^"]+)"/.exec(disposition);
+  const name = match ? decodeURIComponent(match[1]) : fallbackName;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+export const fileUrl = (documentId: string, opts: { versionId?: string; which?: "current" | "original"; download?: boolean } = {}) =>
+  `/documents/${documentId}/file${qs({ version_id: opts.versionId, which: opts.which, download: opts.download })}`;

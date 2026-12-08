@@ -196,7 +196,7 @@ def test_bulk_flow_and_zip(client):
                                                                 if c["status"] == "pending"]})
     # deselect one document: it must not be processed
     client.patch(f"/api/jobs/{job['id']}/items/{detail['items'][4]['id']}", json={"selected": False})
-    r = client.post(f"/api/jobs/{job['id']}/process")
+    r = client.post(f"/api/jobs/{job['id']}/process", json={})
     assert r.status_code == 200, r.text
     status = client.get(f"/api/jobs/{job['id']}/status").json()
     assert status["status"] == "completed", status
@@ -301,3 +301,31 @@ def test_viewer_cannot_edit(client):
         assert v.post("/api/companies", json={"name": "Nope"}).status_code == 403
         v.post("/api/auth/logout")
         assert v.get("/api/companies").status_code == 401
+
+
+def test_disabling_user_revokes_sessions(client):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    r = client.post("/api/auth/users", json={"email": "temp@example.com", "password": "Temporary123",
+                                             "role": "editor"})
+    assert r.status_code in (200, 201), r.text
+    uid = r.json()["id"]
+    with TestClient(app) as u:
+        assert u.post("/api/auth/login", json={"email": "temp@example.com",
+                                               "password": "Temporary123"}).status_code == 200
+        assert u.get("/api/auth/me").status_code == 200
+        assert client.patch(f"/api/auth/users/{uid}", json={"is_active": False}).status_code == 200
+        assert u.get("/api/auth/me").status_code == 401
+
+
+def test_production_requires_real_secret():
+    import pytest
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(environment="production", secret_key="change-me-in-production")
+    assert Settings(environment="production", secret_key="x" * 40).secret_key == "x" * 40

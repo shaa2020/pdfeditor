@@ -331,6 +331,10 @@ class BulkDecisionIn(BaseModel):
     only_unflagged: bool = False
 
 
+class ProcessIn(BaseModel):
+    item_ids: list[uuid.UUID] | None = None
+
+
 class ItemUpdateIn(BaseModel):
     selected: bool | None = None
     rule_overrides: dict[str, Any] | None = None

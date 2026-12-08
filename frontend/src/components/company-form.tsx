@@ -1,0 +1,133 @@
+"use client";
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { api } from "@/lib/api";
+import type { Company, CompanyInput } from "@/lib/types";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { ErrorBox } from "@/components/common";
+
+const FIELDS: { key: keyof CompanyInput; label: string; placeholder?: string; span?: boolean; type?: string }[] = [
+  { key: "name", label: "Company name *", placeholder: "ABC Company B.V.", span: true },
+  { key: "legal_name", label: "Legal name", placeholder: "ABC Company Besloten Vennootschap", span: true },
+  { key: "kvk_number", label: "Chamber of Commerce (KVK)", placeholder: "12345678" },
+  { key: "vat_number", label: "VAT number", placeholder: "NL123456789B01" },
+  { key: "address", label: "Address", placeholder: "Keizersgracht 100", span: true },
+  { key: "postal_code", label: "Postal code", placeholder: "1015 AA" },
+  { key: "city", label: "City", placeholder: "Amsterdam" },
+  { key: "country", label: "Country", placeholder: "Netherlands" },
+  { key: "email", label: "Email", placeholder: "info@company.nl", type: "email" },
+  { key: "phone", label: "Phone", placeholder: "+31 20 123 4567" },
+  { key: "iban", label: "IBAN", placeholder: "NL91ABNA0417164300" },
+  { key: "website", label: "Website", placeholder: "www.company.nl", span: true },
+];
+
+export function CompanyFormDialog({
+  open,
+  onOpenChange,
+  company,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  company?: Company | null;
+  onSaved: (c: Company) => void;
+}) {
+  const [form, setForm] = useState<CompanyInput>({ name: "" });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [logo, setLogo] = useState<File | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setForm(company ? { ...company } : { name: "", country: "Netherlands" });
+      setError(null);
+      setLogo(null);
+    }
+  }, [open, company]);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const payload = Object.fromEntries(FIELDS.map((f) => [f.key, (form[f.key] as string | null | undefined) ?? null]));
+      let saved = company
+        ? await api.put<Company>(`/companies/${company.id}`, payload)
+        : await api.post<Company>("/companies", payload);
+      if (logo) {
+        const fd = new FormData();
+        fd.append("file", logo);
+        const res = await fetch(`/api/companies/${saved.id}/logo`, { method: "POST", body: fd, credentials: "same-origin" });
+        if (!res.ok) toast.error((await res.json()).detail ?? "Logo upload failed");
+        else saved = await res.json();
+      }
+      toast.success(company ? "Company updated" : "Company created");
+      onSaved(saved);
+      onOpenChange(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Saving failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>{company ? "Edit company" : "Add company"}</DialogTitle>
+          <DialogDescription>Company details are used to organise documents and to recognise them on invoices.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-4">
+          {error && <ErrorBox message={error} />}
+          <div className="grid gap-3 sm:grid-cols-2">
+            {FIELDS.map((f) => (
+              <div key={f.key} className={f.span ? "space-y-1.5 sm:col-span-2" : "space-y-1.5"}>
+                <Label htmlFor={`c-${f.key}`}>{f.label}</Label>
+                <Input
+                  id={`c-${f.key}`}
+                  type={f.type ?? "text"}
+                  placeholder={f.placeholder}
+                  required={f.key === "name"}
+                  value={(form[f.key] as string | null | undefined) ?? ""}
+                  onChange={(e) => setForm({ ...form, [f.key]: e.target.value })}
+                />
+              </div>
+            ))}
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="c-logo">Company logo</Label>
+              <Input id="c-logo" type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(e) => setLogo(e.target.files?.[0] ?? null)} />
+              <p className="text-xs text-muted-foreground">PNG, JPEG, GIF or WebP, max 2 MB.</p>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button type="submit" loading={busy}>{company ? "Save changes" : "Create company"}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function CompanyLogo({ company, size = 40 }: { company: Pick<Company, "id" | "name" | "has_logo" | "updated_at">; size?: number }) {
+  if (company.has_logo)
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={`/api/companies/${company.id}/logo?v=${encodeURIComponent(company.updated_at)}`}
+        alt=""
+        className="shrink-0 rounded-lg border bg-white object-contain p-0.5"
+        style={{ width: size, height: size }}
+      />
+    );
+  const initials = company.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+  return (
+    <div className="flex shrink-0 items-center justify-center rounded-lg bg-primary/10 text-sm font-semibold text-primary" style={{ width: size, height: size }}>
+      {initials}
+    </div>
+  );
+}

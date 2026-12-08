@@ -3,8 +3,11 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+DEFAULT_SECRET = "change-me-in-production"
 
 
 class Settings(BaseSettings):
@@ -21,12 +24,19 @@ class Settings(BaseSettings):
     task_backend: str = "inline"
 
     # Security
-    secret_key: str = Field(default="change-me-in-production", min_length=16)
+    secret_key: str = Field(default=DEFAULT_SECRET, min_length=16)
     session_ttl_hours: int = 12
     session_cookie_name: str = "pdfapp_session"
     cookie_secure: bool = False
     allow_registration: bool = False  # the very first user can always register (becomes admin)
     cors_origins: list[str] = ["http://localhost:3000"]
+
+    @model_validator(mode="after")
+    def _require_real_secret(self):
+        if self.environment == "production" and (
+                self.secret_key == DEFAULT_SECRET or len(self.secret_key) < 32):
+            raise ValueError("SECRET_KEY must be set to a random value of at least 32 characters in production.")
+        return self
 
     # Storage
     storage_backend: str = "local"

@@ -8,6 +8,7 @@ from app.core.security import (
     client_ip,
     create_session,
     get_current_user,
+    revoke_user_sessions,
     hash_password,
     login_limiter,
     require_role,
@@ -120,6 +121,9 @@ def update_user(user_id: str, body: UserUpdateIn, request: Request, db: Session 
             setattr(user, field, val)
     if body.password:
         user.password_hash = hash_password(body.password)
+    if body.password or body.is_active is False:
+        # Force a fresh login with the new password / lock the account out immediately.
+        revoke_user_sessions(db, user)
     audit(db, admin, "user.updated", "user", user.id, summary=f"Updated user {user.email}", request=request)
     db.commit()
     return user

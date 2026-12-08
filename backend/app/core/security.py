@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 import threading
 import time
@@ -33,7 +34,12 @@ def verify_password(password: str, hashed: str) -> bool:
 
 
 def _token_hash(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
+    # Keyed hash: a leaked sessions table cannot be used without the secret key.
+    return hmac.new(get_settings().secret_key.encode(), token.encode(), hashlib.sha256).hexdigest()
+
+
+def revoke_user_sessions(db: Session, user: User) -> None:
+    db.query(UserSession).filter(UserSession.user_id == user.id).delete(synchronize_session=False)
 
 
 def create_session(db: Session, user: User, request: Request) -> str:

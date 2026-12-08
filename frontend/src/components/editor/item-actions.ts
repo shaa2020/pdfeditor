@@ -1,0 +1,35 @@
+import { api } from "@/lib/api";
+import type { Change, JobItem } from "@/lib/types";
+
+/** API helpers for editing a single job item (single editor and bulk review share them). */
+export function itemApi(jobId: string, itemId: string) {
+  const base = `/jobs/${jobId}/items/${itemId}`;
+  return {
+    base,
+    previewUrl: (key: string, approvedOnly = false) => `${base}/preview?k=${encodeURIComponent(key)}${approvedOnly ? "&approved_only=true" : ""}`,
+    resultsUrl: (key: string, approvedOnly = false) => `${base}/preview-results?k=${encodeURIComponent(key)}${approvedOnly ? "&approved_only=true" : ""}`,
+    addField: (fieldId: string, newValue: string) => api.post<JobItem>(`${base}/changes/field`, { field_id: fieldId, new_value: newValue }),
+    addRegion: (page: number, rect: number[], newText: string, mode = "auto") =>
+      api.post<JobItem>(`${base}/changes/region`, { page, rect, new_text: newText, mode }),
+    findReplace: (body: { find: string; replace: string; case_sensitive: boolean; whole_word: boolean }) =>
+      api.post<JobItem>(`${base}/changes/find-replace`, body),
+    update: (changeId: string, patch: Partial<Pick<Change, "status" | "new_text" | "align" | "mode" | "dx" | "dy">> & { font_size?: number | null }) =>
+      api.patch<JobItem>(`${base}/changes/${changeId}`, patch),
+    remove: (changeId: string) => api.delete<JobItem>(`${base}/changes/${changeId}`),
+    decide: (status: "approved" | "rejected" | "pending", opts: { change_ids?: string[]; only_unflagged?: boolean } = {}) =>
+      api.post<JobItem>(`${base}/changes/decide`, { status, ...opts }),
+  };
+}
+
+export function changesKey(changes: Change[]): string {
+  const raw = JSON.stringify(changes.map((c) => [c.id, c.status, c.new_text, c.align, c.mode, c.dx, c.dy, c.font_size]));
+  let h = 0;
+  for (let i = 0; i < raw.length; i++) h = (Math.imul(31, h) + raw.charCodeAt(i)) | 0;
+  return `${changes.length}-${(h >>> 0).toString(36)}`;
+}
+
+export function changeTone(c: Change): "pending" | "approved" | "rejected" | "flagged" {
+  if (c.status === "approved") return "approved";
+  if (c.status === "rejected") return "rejected";
+  return c.needs_review ? "flagged" : "pending";
+}

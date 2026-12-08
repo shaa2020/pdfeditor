@@ -31,8 +31,11 @@ async def security_headers(request: Request, call_next):
     # same-origin for state-changing requests when an Origin header is present.
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
         origin = request.headers.get("origin")
-        host = request.headers.get("host", "")
-        if origin and origin not in settings.cors_origins and origin.split("://", 1)[-1] != host:
+        # Behind the Next.js proxy the Host header is the backend address; the
+        # host the browser used arrives as X-Forwarded-Host.
+        hosts = {request.headers.get("host", "")}
+        hosts.update(h.strip() for h in request.headers.get("x-forwarded-host", "").split(",") if h.strip())
+        if origin and origin not in settings.cors_origins and origin.split("://", 1)[-1] not in hosts:
             return JSONResponse({"detail": "Cross-origin request rejected."}, status_code=403)
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")

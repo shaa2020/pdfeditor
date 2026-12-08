@@ -14,3 +14,4 @@ frontend/public/pdf.worker.min.mjs
 .env
 *.log
 .DS_Store
+tsconfig.tsbuildinfo

@@ -1,0 +1,282 @@
+export type Role = "admin" | "editor" | "viewer";
+
+export interface User {
+  id: string;
+  email: string;
+  full_name: string;
+  role: Role;
+  is_active: boolean;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface Company {
+  id: string;
+  name: string;
+  legal_name: string | null;
+  kvk_number: string | null;
+  vat_number: string | null;
+  address: string | null;
+  postal_code: string | null;
+  city: string | null;
+  country: string | null;
+  email: string | null;
+  phone: string | null;
+  iban: string | null;
+  website: string | null;
+  has_logo: boolean;
+  created_at: string;
+  updated_at: string;
+  document_count: number;
+  edited_count: number;
+  invoice_count: number;
+}
+
+export type CompanyInput = Partial<Omit<Company, "id" | "has_logo" | "created_at" | "updated_at" | "document_count" | "edited_count" | "invoice_count">> & { name: string };
+
+export type DocumentStatus =
+  | "uploaded"
+  | "analysing"
+  | "ready"
+  | "pending_approval"
+  | "processing"
+  | "completed"
+  | "failed"
+  | "requires_review";
+
+export type Category = "sales_invoice" | "purchase_invoice" | "quotation" | "receipt" | "contract" | "other";
+
+export interface DocumentItem {
+  id: string;
+  filename: string;
+  original_filename: string;
+  company: { id: string; name: string } | null;
+  company_id: string | null;
+  category: Category;
+  status: DocumentStatus;
+  invoice_number: string | null;
+  invoice_date: string | null;
+  folder_year: number;
+  folder_month: number;
+  file_size: number;
+  page_count: number;
+  is_scanned: boolean;
+  needs_ocr: boolean;
+  ocr_done: boolean;
+  is_edited: boolean;
+  created_at: string;
+  updated_at: string;
+  last_edited_at: string | null;
+  current_version_id: string | null;
+  warnings: string[] | null;
+  error: string | null;
+}
+
+export interface ChangeResult {
+  id: string;
+  applied: boolean;
+  mode_used: string | null;
+  font_used: string | null;
+  font_substituted: boolean;
+  final_size: number | null;
+  inserted_rect: number[] | null;
+  verified: boolean;
+  overflow: boolean;
+  requires_review: boolean;
+  warnings: string[];
+  error: string | null;
+}
+
+export interface Version {
+  id: string;
+  version_number: number;
+  kind: "original" | "edited" | "restored";
+  file_size: number;
+  page_count: number;
+  note: string | null;
+  created_at: string;
+  based_on_version_id: string | null;
+  job_id: string | null;
+  changes: Change[] | null;
+  results: ChangeResult[] | null;
+  rules_applied: Rule[] | null;
+  created_by_name: string | null;
+}
+
+export interface DetectedField {
+  id: string;
+  field_type: string;
+  label: string;
+  value: string;
+  page: number;
+  rect: number[];
+  confidence: number;
+  source: "text" | "ocr";
+  group: string | null;
+}
+
+export interface ValidationIssue {
+  code: string;
+  severity: "error" | "warning" | "info";
+  message: string;
+  field: string | null;
+}
+
+export interface DocumentDetail extends DocumentItem {
+  versions: Version[];
+  fields: DetectedField[];
+  validation: ValidationIssue[] | null;
+  field_summary: Record<string, string> | null;
+  ocr_summary: { words: number; average_confidence: number; low_confidence_words: number; quality: string } | null;
+  analysis: {
+    page_count: number;
+    is_scanned: boolean;
+    needs_ocr: boolean;
+    fonts: string[];
+    warnings: string[];
+    pages: { number: number; width: number; height: number; char_count: number; is_scanned: boolean }[];
+  } | null;
+}
+
+export type ChangeStatus = "pending" | "approved" | "rejected";
+
+export interface Change {
+  id: string;
+  page: number;
+  rect: number[];
+  original_text: string;
+  new_text: string;
+  mode: "auto" | "native" | "overlay";
+  align: "auto" | "left" | "right" | "center";
+  font_size: number | null;
+  dx: number;
+  dy: number;
+  style: { font: string; size: number; color: number; flags: number };
+  context: string;
+  source: "field" | "rule" | "manual" | "find_replace";
+  field_type?: string;
+  field_label?: string;
+  rule_id?: string;
+  rule_find?: string;
+  ocr: boolean;
+  confidence: number | null;
+  status: ChangeStatus;
+  warnings: string[];
+  review_reasons?: string[];
+  needs_review: boolean;
+  field_id?: string;
+  decided?: boolean;
+}
+
+export interface Rule {
+  id?: string;
+  find: string;
+  replace: string;
+  case_sensitive: boolean;
+  whole_word: boolean;
+  enabled: boolean;
+  scope: "all" | "selected" | "company";
+  document_ids: string[];
+  company_id: string | null;
+  position?: number;
+}
+
+export type ItemStatus =
+  | "ready"
+  | "pending_approval"
+  | "requires_review"
+  | "queued"
+  | "processing"
+  | "completed"
+  | "no_changes"
+  | "failed";
+
+export interface JobItem {
+  id: string;
+  document_id: string;
+  document: DocumentItem;
+  position: number;
+  selected: boolean;
+  status: ItemStatus;
+  changes: Change[];
+  results: ChangeResult[] | null;
+  rule_overrides: { disabled_rule_ids?: string[]; extra_rules?: Rule[] };
+  validation: ValidationIssue[] | null;
+  error: string | null;
+  attempts: number;
+  result_version_id: string | null;
+  base_version_id: string | null;
+}
+
+export interface JobCounts {
+  total: number;
+  completed: number;
+  failed: number;
+  awaiting_approval: number;
+  no_changes: number;
+  processing: number;
+  progress: number;
+}
+
+export interface Job {
+  id: string;
+  kind: "single" | "bulk";
+  name: string;
+  company_id: string | null;
+  company: { id: string; name: string } | null;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  finished_at: string | null;
+  counts: JobCounts;
+}
+
+export interface JobDetail extends Job {
+  items: JobItem[];
+  rules: Rule[];
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  description: string | null;
+  created_at: string;
+  rules: Rule[];
+}
+
+export interface AuditEntry {
+  id: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  company_id: string | null;
+  summary: string;
+  details: Record<string, unknown> | null;
+  created_at: string;
+  user_name: string | null;
+}
+
+export interface PageResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface UploadResult {
+  filename: string;
+  ok: boolean;
+  document: DocumentItem | null;
+  error: string | null;
+  duplicate_of: string | null;
+}
+
+export interface TextLine {
+  index: number;
+  page: number;
+  text: string;
+  bbox: number[];
+  style: { font: string; size: number; color: number; flags: number } | null;
+  source: "text" | "ocr";
+  confidence: number | null;
+}
