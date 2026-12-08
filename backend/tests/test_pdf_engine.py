@@ -159,3 +159,31 @@ def test_invalid_page_reported(invoice):
     change = {"id": "x", "page": 5, "rect": [0, 0, 10, 10], "new_text": "a", "original_text": "b"}
     _, results = E.apply_changes(invoice, [change])
     assert not results[0].applied and results[0].error
+
+
+def test_replacement_stays_on_its_line_with_offset_cropbox_and_rotation():
+    """Pages with an asymmetric CropBox (print exports, some accounting/scanner software), with or
+    without rotation, used to get the replacement text drawn on a different line."""
+    import pymupdf
+    from app.services import pdf_engine as pe
+    from app.services.samples import make_invoice
+
+    base = pymupdf.open(stream=make_invoice(invoice_number="INV-2026-555"))
+    for rotation in (0, 90, 180, 270):
+        doc = pymupdf.open()
+        doc.insert_pdf(base)
+        page = doc[0]
+        mb = page.mediabox
+        page.set_cropbox(pymupdf.Rect(20, 30, mb.width - 10, mb.height - 20))
+        page.set_rotation(rotation)
+        data = doc.tobytes()
+        m = pe.find_matches(pe.open_pdf(data), "INV-2026-555")[0]
+        change = pe.change_from_match(m, "INV-2026-999", source="test")
+        change["status"] = "approved"
+        out, results = pe.apply_changes(data, [change])
+        assert results[0].applied
+        new = pe.find_matches(pe.open_pdf(out), "INV-2026-999")
+        assert len(new) == 1, rotation
+        assert abs(new[0].origin[0] - m.origin[0]) < 0.6 and abs(new[0].origin[1] - m.origin[1]) < 0.6, (
+            rotation, m.origin, new[0].origin)
+        assert not pe.find_matches(pe.open_pdf(out), "INV-2026-555"), rotation

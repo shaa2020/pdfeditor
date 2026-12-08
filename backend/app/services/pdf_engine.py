@@ -878,6 +878,45 @@ def _plan_text(change: dict[str, Any], resolver: FontResolver, page: pymupdf.Pag
     }
 
 
+def _textwriter_offset(doc: pymupdf.Document, page_no: int) -> pymupdf.Point:
+    """Shift to add to TextWriter positions so text lands exactly where requested.
+
+    PyMuPDF's TextWriter misplaces text on pages whose CropBox is offset
+    asymmetrically within the MediaBox (common in print exports and some
+    accounting/scanner software), with the error depending on page rotation;
+    replacement text then appears on a different line than the original. The
+    offset is measured: a probe glyph is written on a throwaway copy of the
+    page and compared with where it was asked to go. Ordinary pages return
+    (0, 0) without measuring.
+    """
+    page = doc[page_no]
+    if not page.rotation and abs(page.cropbox.y0 + page.cropbox.y1 - page.mediabox.height) < 1e-3:
+        return pymupdf.Point(0, 0)
+    try:
+        tmp = pymupdf.open()
+        tmp.insert_pdf(doc, from_page=page_no, to_page=page_no)
+        tp = tmp[0]
+        if tp.rect != page.rect or tp.rotation != page.rotation:
+            return pymupdf.Point(0, 0)
+
+        def chars() -> set[tuple[float, float]]:
+            return {(round(c["origin"][0], 2), round(c["origin"][1], 2))
+                    for b in tp.get_text("rawdict")["blocks"] for ln in b.get("lines", [])
+                    for sp in ln["spans"] for c in sp["chars"] if c["c"] == "H"}
+
+        before = chars()
+        target = pymupdf.Point(tp.rect.width / 2, tp.rect.height / 2)
+        writer = pymupdf.TextWriter(tp.rect)
+        writer.append(target, "H", font=pymupdf.Font("helv"), fontsize=10)
+        writer.write_text(tp)
+        new = list(chars() - before)
+        if len(new) != 1:
+            return pymupdf.Point(0, 0)
+        return pymupdf.Point(target.x - new[0][0], target.y - new[0][1])
+    except Exception:  # pragma: no cover - never block an edit on the measurement
+        return pymupdf.Point(0, 0)
+
+
 def _apply_page(
     doc: pymupdf.Document,
     page_no: int,
@@ -919,6 +958,7 @@ def _apply_page(
         cover = pymupdf.Rect(r.x0 - pad_x, r.y0 - pad_y, r.x1 + pad_x, r.y1 + pad_y)
         page.draw_rect(cover, color=None, fill=backgrounds[ch["id"]], overlay=True)
 
+    off: pymupdf.Point | None = None  # TextWriter correction, measured once per page when needed
     for ch in native + overlay:
         res = ChangeResult(id=ch["id"], applied=False)
         try:
@@ -927,7 +967,10 @@ def _apply_page(
             fi = plan["font_info"]
             if ch.get("new_text"):
                 writer = pymupdf.TextWriter(page.rect)
-                writer.append((plan["x"], plan["y"]), ch["new_text"], font=fi["font"], fontsize=plan["size"])
+                if off is None:
+                    off = _textwriter_offset(doc, page_no)
+                writer.append((plan["x"] + off.x, plan["y"] + off.y), ch["new_text"], font=fi["font"],
+                              fontsize=plan["size"])
                 writer.write_text(page, color=plan["rgb"])
             res.applied = True
             res.mode_used = "overlay" if ch in overlay else "native"
