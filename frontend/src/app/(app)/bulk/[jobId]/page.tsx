@@ -64,12 +64,34 @@ export default function BulkJobPage() {
     load(true);
   }, [load]);
 
-  // poll while processing
+  // While processing: editors advance the batch in short steps (each call
+  // processes a few documents, so no request runs long); with a background
+  // worker the same call just returns the latest state. Viewers only poll.
   useEffect(() => {
     if (job?.status !== "processing") return;
-    const t = setInterval(() => load(), 1500);
-    return () => clearInterval(t);
-  }, [job?.status, load]);
+    let cancelled = false;
+    (async () => {
+      let failures = 0;
+      while (!cancelled) {
+        try {
+          const j = can("editor") ? await api.post<JobDetail>(`/jobs/${jobId}/step`) : await api.get<JobDetail>(`/jobs/${jobId}`);
+          if (cancelled) return;
+          failures = 0;
+          setJob(j);
+          if (j.status !== "processing") return;
+        } catch {
+          if (++failures > 6) {
+            if (!cancelled) setError("Lost connection while processing. Reload the page to continue.");
+            return;
+          }
+        }
+        await new Promise((r) => setTimeout(r, failures ? 1000 * failures : 800));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [job?.status, jobId, can]);
 
   const act = async (label: string, fn: () => Promise<unknown>, success?: string) => {
     setBusy(label);

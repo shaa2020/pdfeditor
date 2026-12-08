@@ -94,6 +94,8 @@ async def upload(
                                       base_version_id=doc.current_version_id, status="ready", changes=[]))
             audit(db, user, "document.uploaded", "document", doc.id, company_id=doc.company_id,
                   summary=f"Uploaded {doc.filename}" + (f" to {company.name}" if company else ""), request=request)
+            if doc.needs_ocr and ocr_service.ocr_available():
+                doc.status = "analysing"  # OCR queued (background worker or browser-driven steps)
             db.commit()
             if doc.needs_ocr and ocr_service.ocr_available():
                 dispatch("run_ocr", str(doc.id), str(user.id))
@@ -300,12 +302,30 @@ def start_ocr(document_id: uuid.UUID, request: Request, db: Session = Depends(ge
     if not claimed:
         db.rollback()
         raise HTTPException(409, "OCR is already running for this document. Please wait a moment.")
+    doc.ocr_data = None
+    doc.ocr_done = False
+    db.commit()
     db.refresh(doc)
     audit(db, user, "document.ocr_started", "document", doc.id, company_id=doc.company_id,
           summary=f"Started OCR for {doc.filename}", request=request)
     db.commit()
     dispatch("run_ocr", str(doc.id), str(user.id))
     return doc
+
+
+@router.post("/{document_id}/ocr/step")
+def ocr_step(document_id: uuid.UUID, db: Session = Depends(get_db), _: User = Depends(require_role("editor"))):
+    """Advance OCR by a few pages (TASK_BACKEND=steps); otherwise just report progress."""
+    from app.workers import tasks
+
+    doc = get_document_or_404(db, document_id)
+    if get_settings().task_backend == "steps" and doc.status == "analysing":
+        progress = tasks.ocr_step(str(doc.id))
+        db.expire_all()
+        doc = get_document_or_404(db, document_id)
+    else:
+        progress = tasks.ocr_progress(doc)
+    return {**progress, "document": DocumentOut.model_validate(doc).model_dump(mode="json")}
 
 
 @router.post("/{document_id}/analyse", response_model=DocumentDetail)

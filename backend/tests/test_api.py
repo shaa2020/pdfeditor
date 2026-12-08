@@ -356,3 +356,34 @@ def test_ocr_cannot_run_twice_but_stale_run_can_be_retried(client):
     r = client.post(f"/api/documents/{doc_id}/ocr")
     assert r.status_code == 200, r.text
     assert client.get(f"/api/documents/{doc_id}").json()["status"] in ("ready", "requires_review")
+
+
+def test_steps_backend_ocr_and_bulk(client, monkeypatch):
+    """TASK_BACKEND=steps: nothing runs in the background; the client advances work in short calls."""
+    from app.core.config import get_settings
+    from app.services.ocr import ocr_available
+
+    monkeypatch.setattr(get_settings(), "task_backend", "steps")
+    # bulk processing
+    job = client.post("/api/jobs", json={"kind": "bulk", "name": "steps"}).json()
+    upload(client, [(f"s{i}.pdf", make_invoice(invoice_number=f"INV-2026-6{i}")) for i in range(3)], job_id=job["id"])
+    client.put(f"/api/jobs/{job['id']}/rules", json=[{"find": "ABC Company B.V.", "replace": "XYZ Company B.V."}])
+    client.post(f"/api/jobs/{job['id']}/preview")
+    r = client.post(f"/api/jobs/{job['id']}/process", json={})
+    assert r.json()["status"] == "processing"
+    for _ in range(10):
+        j = client.post(f"/api/jobs/{job['id']}/step").json()
+        if j["status"] != "processing":
+            break
+    assert j["status"] == "completed" and j["counts"]["completed"] == 3
+    # OCR
+    if ocr_available():
+        res = upload(client, [("steps-scan.pdf", make_scanned(make_invoice(invoice_number="INV-2026-071")))])
+        doc_id = res[0]["document"]["id"]
+        assert res[0]["document"]["status"] == "analysing"
+        for _ in range(10):
+            p = client.post(f"/api/documents/{doc_id}/ocr/step").json()
+            if p["finished"]:
+                break
+        assert p["finished"] and p["document"]["ocr_done"]
+        assert client.get(f"/api/documents/{doc_id}").json()["field_summary"]["invoice_number"] == "INV-2026-071"

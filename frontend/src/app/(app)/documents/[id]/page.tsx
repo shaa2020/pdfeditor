@@ -1,11 +1,12 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
 import { ArrowLeft, Columns2, Download, Eye, FilePen, History, ListChecks, RotateCcw, ScanLine, ShieldCheck } from "lucide-react";
 import { useFetch } from "@/hooks/use-fetch";
 import { api, download, fileUrl, qs } from "@/lib/api";
+import { driveOcr } from "@/lib/ocr";
 import { CATEGORY_LABELS, formatBytes, formatDate, isStaleAnalysis, timeAgo } from "@/lib/format";
 import type { AuditEntry, DocumentDetail, PageResult, Version } from "@/lib/types";
 import { useAuth } from "@/components/auth-provider";
@@ -23,13 +24,32 @@ export default function DocumentDetailPage() {
   const { can } = useAuth();
   const { data: doc, error, reload } = useFetch<DocumentDetail>(`/documents/${id}`);
   const [restore, setRestore] = useState<Version | null>(null);
-  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocr, setOcr] = useState<{ done: number; total: number } | null>(null);
+  const ocrBusy = ocr !== null;
 
+  const runOcr = useCallback(async (start: boolean) => {
+    setOcr({ done: 0, total: 0 });
+    try {
+      await driveOcr(id, { start, onProgress: (p) => setOcr({ done: p.pages_done, total: p.pages_total }) });
+      toast.success("OCR finished");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "OCR failed");
+    } finally {
+      setOcr(null);
+      reload(true);
+    }
+  }, [id, reload]);
+
+  // A scanned document waiting for OCR: drive it from here (also resumes after a reload).
+  const waitingForOcr = !!doc && doc.status === "analysing" && doc.needs_ocr && !doc.ocr_done && !isStaleAnalysis(doc);
   useEffect(() => {
-    if (doc?.status !== "analysing") return;
+    if (waitingForOcr && can("editor")) runOcr(false); // joins a run already in progress in this tab
+  }, [waitingForOcr, can, id, runOcr]);
+  useEffect(() => {
+    if (doc?.status !== "analysing" || waitingForOcr) return;
     const t = setInterval(() => reload(true), 2500);
     return () => clearInterval(t);
-  }, [doc?.status, reload]);
+  }, [doc?.status, waitingForOcr, reload]);
 
   if (error) return <ErrorBox message={error} onRetry={() => reload()} />;
   if (!doc) return <Skeleton className="h-96" />;
@@ -51,18 +71,9 @@ export default function DocumentDetailPage() {
             <Button variant="outline" onClick={() => download(fileUrl(doc.id, { which: "original", download: true }), doc.filename).catch((e) => toast.error(e.message))}><Download /> Original</Button>
             {doc.is_edited && <Button variant="outline" onClick={() => download(fileUrl(doc.id, { download: true }), doc.filename).catch((e) => toast.error(e.message))}><Download /> Edited</Button>}
             {can("editor") && doc.needs_ocr && !doc.ocr_done && (doc.status !== "analysing" || isStaleAnalysis(doc) || ocrBusy) && (
-              <Button variant="outline" loading={ocrBusy} onClick={async () => {
-                setOcrBusy(true);
-                try {
-                  await api.post(`/documents/${doc.id}/ocr`);
-                  toast.success("OCR finished");
-                } catch (e) {
-                  toast.error(e instanceof Error ? e.message : "OCR failed");
-                } finally {
-                  setOcrBusy(false);
-                  reload(true);
-                }
-              }}><ScanLine /> {ocrBusy ? "Running OCR…" : isStaleAnalysis(doc) ? "Retry OCR" : "Run OCR"}</Button>
+              <Button variant="outline" loading={ocrBusy} onClick={() => runOcr(true)}>
+                <ScanLine /> {ocrBusy ? (ocr!.total ? `OCR page ${Math.min(ocr!.done + 1, ocr!.total)} of ${ocr!.total}…` : "Running OCR…") : isStaleAnalysis(doc) ? "Retry OCR" : "Run OCR"}
+              </Button>
             )}
             {can("editor") && <Button asChild><Link href={`/editor/${doc.id}`}><FilePen /> Edit document</Link></Button>}
           </>
@@ -71,7 +82,11 @@ export default function DocumentDetailPage() {
         <Link href="/documents" className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> All documents</Link>
       </PageHeader>
 
-      {doc.status === "analysing" && !isStaleAnalysis(doc) && <Notice className="mb-4">Analysing document{doc.needs_ocr ? " with OCR" : ""}… this can take up to a minute per page; this page updates automatically.</Notice>}
+      {doc.status === "analysing" && !isStaleAnalysis(doc) && (
+        <Notice className="mb-4">
+          {doc.needs_ocr ? (ocr?.total ? `Recognising text with OCR: page ${Math.min(ocr.done + 1, ocr.total)} of ${ocr.total}…` : "Recognising text with OCR…") : "Analysing document…"} Keep this page open; it updates automatically.
+        </Notice>
+      )}
       {isStaleAnalysis(doc) && <Notice variant="warning" className="mb-4">Analysis was interrupted. Click “Retry OCR” to run it again.</Notice>}
       {doc.error && <Notice variant="error" className="mb-4">{doc.error}</Notice>}
       {doc.needs_ocr && !doc.ocr_done && doc.status !== "analysing" && (

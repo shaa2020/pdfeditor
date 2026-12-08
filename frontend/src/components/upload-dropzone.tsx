@@ -1,6 +1,8 @@
 "use client";
 import { useCallback, useRef, useState } from "react";
 import { CheckCircle2, FileUp, Loader2, UploadCloud, XCircle } from "lucide-react";
+import { toast } from "sonner";
+import { driveOcr } from "@/lib/ocr";
 import { uploadWithProgress } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import type { UploadResult } from "@/lib/types";
@@ -76,6 +78,20 @@ export function UploadDropzone({
       };
       await Promise.all([worker(), worker(), worker()]);
       onUploaded?.(results);
+      // Scanned PDFs are queued for OCR; run it now, one document at a time.
+      const scanned = results.filter((r) => r.ok && r.document?.needs_ocr && r.document.status === "analysing");
+      if (scanned.length && multiple) { // single uploads open the editor, which runs OCR itself
+        (async () => {
+          for (const r of scanned) {
+            try {
+              await driveOcr(r.document!.id);
+              toast.success(`OCR finished: ${r.document!.filename}`);
+            } catch (e) {
+              toast.error(`OCR failed for ${r.document!.filename}: ${e instanceof Error ? e.message : "error"}`);
+            }
+          }
+        })();
+      }
     },
     [category, companyId, jobId, maxFiles, maxMb, multiple, onUploaded],
   );

@@ -176,7 +176,7 @@ The repository contains two Vercel projects, both running in `fra1`:
    |----------|-------|
    | `ENVIRONMENT` | `production` |
    | `SECRET_KEY` | a random string (Secret) |
-   | `TASK_BACKEND` | `sync` |
+   | `TASK_BACKEND` | `steps` |
    | `AUTO_MIGRATE` | `true` |
    | `STORAGE_BACKEND` | `supabase` |
    | `MAX_UPLOAD_MB` | `4` |
@@ -187,8 +187,8 @@ The repository contains two Vercel projects, both running in `fra1`:
 
 Differences from the Docker setup on Vercel:
 - **Uploads:** the request-body limit means at most about 4 MB per PDF.
-- **Background jobs:** bulk jobs and previews run within the request (`TASK_BACKEND=sync`, up to 300 s).
-- **OCR:** available with the container preset, and runs during the upload request. Very long scanned documents can approach the 300 s limit.
+- **Background jobs:** OCR and bulk jobs run in short steps driven by the open browser tab (`TASK_BACKEND=steps`): each request OCRs a page or processes a few documents and saves progress, so no request runs long enough to be dropped by the proxy or a mobile browser. Keep the page open while OCR or a bulk job runs; if it is closed, the work resumes where it stopped when the page is opened again.
+- **OCR:** available with the container preset. It runs page by page in those short steps, with progress shown in the editor.
 - **Login rate limiting:** applies per function instance.
 
 For Celery workers and uploads larger than 4 MB, run the backend from its Dockerfile on a container host instead, keep Supabase for the database and storage, and point the frontend's `API_URL` at it.
@@ -203,7 +203,7 @@ All settings are environment variables; see [`backend/.env.example`](backend/.en
 |----------|---------|---------|
 | `DATABASE_URL` (or `POSTGRES_URL`) | – | PostgreSQL URL; `postgres://` URLs are converted to the psycopg driver |
 | `SECRET_KEY` | – | Required. Used for session token hashing. |
-| `TASK_BACKEND` | `inline` | `inline` (thread pool), `celery`, or `sync` (tests) |
+| `TASK_BACKEND` | `inline` | `inline` (thread pool), `celery`, `steps` (browser-driven short requests, for serverless hosts such as Vercel), or `sync` (tests) |
 | `REDIS_URL` | `redis://localhost:6379/0` | Celery broker |
 | `SESSION_TTL_HOURS` | `12` | Session lifetime |
 | `COOKIE_SECURE` | `false` | Set to `true` behind HTTPS |

@@ -508,6 +508,19 @@ def process_job(job_id: uuid.UUID, request: Request, body: ProcessIn | None = No
     return job_out(job, True)
 
 
+@router.post("/{job_id}/step", response_model=JobDetail)
+def job_step(job_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    """Process the next queued documents (TASK_BACKEND=steps); otherwise just return the job."""
+    from app.workers import tasks
+
+    job = get_job_or_404(db, job_id)
+    if get_settings().task_backend == "steps" and job.status == "processing":
+        tasks.job_step(str(job.id), str(user.id))
+        db.expire_all()
+        job = get_job_or_404(db, job_id)
+    return job_out(job, True)
+
+
 @router.post("/{job_id}/retry", response_model=JobDetail)
 def retry_failed(job_id: uuid.UUID, request: Request, db: Session = Depends(get_db),
                  user: User = Depends(require_role("editor"))):

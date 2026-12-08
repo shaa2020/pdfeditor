@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { ArrowLeft, CheckCircle2, Columns2, Download, Eye, FileSearch, ListChecks, Pencil, Plus, Replace, Save, ScanLine, Search, Type } from "lucide-react";
 import { api, download, fileUrl } from "@/lib/api";
 import { isStaleAnalysis } from "@/lib/format";
+import { driveOcr } from "@/lib/ocr";
 import type { Change, ChangeResult, DetectedField, DocumentDetail, JobDetail, JobItem, TextLine } from "@/lib/types";
 import { useAuth } from "@/components/auth-provider";
 import { ErrorBox, Notice, StatusBadge, ValidationList } from "@/components/common";
@@ -37,7 +38,8 @@ export default function SingleEditorPage() {
   const [lines, setLines] = useState<TextLine[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection>(null);
-  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocr, setOcr] = useState<{ done: number; total: number } | null>(null);
+  const ocrBusy = ocr !== null;
   const detailRef = useRef<HTMLDivElement>(null);
   // Below the xl breakpoint the panels are stacked: bring the editor panel into
   // view when a field, line or area is picked, so it's obvious what to do next.
@@ -105,6 +107,26 @@ export default function SingleEditorPage() {
   }, [ia, key, changes.length, completed]);
 
   const updateItem = useCallback((it: JobItem) => setJob((j) => (j ? { ...j, items: [it] } : j)), []);
+
+  const runOcr = useCallback(async (start: boolean) => {
+    setOcr({ done: 0, total: 0 });
+    try {
+      await driveOcr(documentId, { start, onProgress: (p) => setOcr({ done: p.pages_done, total: p.pages_total }) });
+      toast.success("OCR finished — detected fields are ready to edit");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "OCR failed");
+    } finally {
+      setOcr(null);
+      setJob(null);
+      setSelection(null);
+      setStartKey((k) => k + 1);
+    }
+  }, [documentId]);
+  // Scanned PDF waiting for OCR (e.g. just uploaded): run it from here.
+  const waitingForOcr = !!doc && doc.status === "analysing" && doc.needs_ocr && !doc.ocr_done && !isStaleAnalysis(doc);
+  useEffect(() => {
+    if (waitingForOcr && can("editor")) runOcr(false); // joins a run already in progress in this tab
+  }, [waitingForOcr, can, documentId, runOcr]);
   const run = async (fn: () => Promise<JobItem>, success?: string) => {
     setBusy(true);
     try {
@@ -220,19 +242,10 @@ export default function SingleEditorPage() {
 
       {scannedWithoutOcr && (
         <Notice variant="warning" className="mb-3">
-          This PDF is scanned and has no selectable text. {doc.status === "analysing" && !isStaleAnalysis(doc) ? "OCR is running — reload in a moment." : (
-            <Button size="sm" variant="outline" className="ml-2 h-7" loading={ocrBusy} onClick={async () => {
-              setOcrBusy(true);
-              try {
-                await api.post(`/documents/${doc.id}/ocr`);
-                toast.success("OCR finished");
-                setJob(null); setSelection(null); setStartKey((k) => k + 1);
-              } catch (e) {
-                toast.error(e instanceof Error ? e.message : "OCR failed");
-              } finally {
-                setOcrBusy(false);
-              }
-            }}><ScanLine /> {ocrBusy ? "Running OCR…" : isStaleAnalysis(doc) ? "Retry OCR" : "Run OCR"}</Button>
+          This PDF is scanned and has no selectable text. {doc.status === "analysing" && !isStaleAnalysis(doc) && !ocrBusy ? "OCR is running…" : (
+            <Button size="sm" variant="outline" className="ml-2 h-7" loading={ocrBusy} onClick={() => runOcr(true)}>
+              <ScanLine /> {ocrBusy ? (ocr!.total ? `OCR page ${Math.min(ocr!.done + 1, ocr!.total)} of ${ocr!.total}…` : "Running OCR…") : isStaleAnalysis(doc) ? "Retry OCR" : "Run OCR"}
+            </Button>
           )} You can still select an area manually; replacements on scanned pages are placed as overlays.
         </Notice>
       )}
