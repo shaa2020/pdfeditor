@@ -68,6 +68,30 @@ for r in (auth.router, companies.router, documents.router, jobs.router, template
 
 
 @app.get("/api/health")
-def health():
-    return {"status": "ok", "ocr_available": ocr_service.ocr_available(), "task_backend": settings.task_backend,
-            "max_upload_mb": settings.max_upload_mb, "max_batch_files": settings.max_batch_files}
+def health(deep: bool = False):
+    out = {"status": "ok", "ocr_available": ocr_service.ocr_available(), "task_backend": settings.task_backend,
+           "max_upload_mb": settings.max_upload_mb, "max_batch_files": settings.max_batch_files}
+    if deep:
+        # Connectivity check for operators: reports ok/error only, never details.
+        from sqlalchemy import text
+
+        from app.core.database import SessionLocal
+        from app.services.storage import get_storage
+
+        log = logging.getLogger(__name__)
+        try:
+            with SessionLocal() as db:
+                db.execute(text("SELECT 1 FROM users LIMIT 1"))
+            out["database"] = "ok"
+        except Exception:
+            log.exception("Health check: database")
+            out["database"] = "error"
+        try:
+            get_storage().exists("healthcheck/none.pdf")
+            out["storage"] = "ok"
+        except Exception:
+            log.exception("Health check: storage")
+            out["storage"] = "error"
+        if "error" in (out["database"], out["storage"]):
+            out["status"] = "degraded"
+    return out

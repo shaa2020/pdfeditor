@@ -172,8 +172,11 @@ class SupabaseStorage:  # pragma: no cover - requires external service
         self.http.request("DELETE", f"{self.base}/object/{self.bucket}", json={"prefixes": [key]})
 
     def exists(self, key: str) -> bool:
+        self._ensure_bucket()
         path = self._check_key(key)
         r = self.http.get(f"{self.base}/object/info/{self.bucket}/{path}")
+        if r.status_code in (401, 403) or r.status_code >= 500:
+            raise StorageError(f"Storage error: {r.status_code}")
         return r.status_code == 200
 
 
