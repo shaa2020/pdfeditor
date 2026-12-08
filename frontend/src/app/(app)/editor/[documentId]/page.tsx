@@ -16,7 +16,7 @@ import { CompareViewer, PdfViewer, type Highlight } from "@/components/pdf/pdf-v
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { Input, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner, Switch } from "@/components/ui/misc";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -24,7 +24,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 type Selection =
   | { kind: "change"; id: string }
   | { kind: "field"; field: DetectedField }
-  | { kind: "area"; page: number; rect: number[]; text: string }
+  | { kind: "area"; page: number; rect: number[]; text: string; columns?: number; loading?: boolean }
   | null;
 
 type ViewMode = "original" | "preview" | "compare";
@@ -198,8 +198,13 @@ export default function SingleEditorPage() {
   };
 
   const onSelectArea = (p: number, rect: number[]) => {
+    // Quick preview from the text index, then the exact text the server will edit:
+    // only what is inside the box, with its lines and columns kept apart.
     const inside = lines.filter((l) => l.page === p && l.bbox[0] < rect[2] && l.bbox[2] > rect[0] && l.bbox[1] < rect[3] && l.bbox[3] > rect[1]);
-    setSelection({ kind: "area", page: p, rect, text: inside.map((l) => l.text).join(" ") });
+    setSelection({ kind: "area", page: p, rect, text: inside.map((l) => l.text).join("\n"), loading: !!ia });
+    ia?.regionText(p, rect)
+      .then((r) => setSelection((cur) => (cur?.kind === "area" && cur.rect === rect ? { ...cur, text: r.text, columns: r.columns, loading: false } : cur)))
+      .catch(() => setSelection((cur) => (cur?.kind === "area" && cur.rect === rect ? { ...cur, loading: false } : cur)));
   };
 
   if (error) return <ErrorBox message={error} onRetry={() => { setError(null); setStartKey((k) => k + 1); }} />;
@@ -547,7 +552,7 @@ function FieldEditor({ field, existing, onSubmit, disabled }: { field: DetectedF
   );
 }
 
-function AreaEditor({ selection, onSubmit, disabled, scanned }: { selection: { page: number; rect: number[]; text: string }; onSubmit: (v: string, mode: string) => Promise<void>; disabled?: boolean; scanned: boolean }) {
+function AreaEditor({ selection, onSubmit, disabled, scanned }: { selection: { page: number; rect: number[]; text: string; columns?: number; loading?: boolean }; onSubmit: (v: string, mode: string) => Promise<void>; disabled?: boolean; scanned: boolean }) {
   const [value, setValue] = useState(selection.text);
   const [overlay, setOverlay] = useState(scanned);
   const [busy, setBusy] = useState(false);
@@ -571,14 +576,19 @@ function AreaEditor({ selection, onSubmit, disabled, scanned }: { selection: { p
       </div>
       <div className="space-y-1.5">
         <Label className="text-xs text-muted-foreground">Text in this area</Label>
-        <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm break-words">{selection.text || <span className="text-muted-foreground">No selectable text found — the replacement will be added as an overlay.</span>}</div>
+        <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm break-words whitespace-pre-wrap">{selection.loading ? <span className="text-muted-foreground">Reading the selected text…</span> : selection.text || <span className="text-muted-foreground">No selectable text found — the replacement will be added as an overlay.</span>}</div>
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="area-text" className="text-xs text-muted-foreground">Replacement text</Label>
-        <Input id="area-text" value={value} onChange={(e) => setValue(e.target.value)} autoFocus disabled={disabled} />
+        <Textarea id="area-text" value={value} onChange={(e) => setValue(e.target.value)} autoFocus disabled={disabled || selection.loading}
+          rows={Math.min(10, Math.max(2, value.split("\n").length + 1))} className="font-mono text-xs whitespace-pre" />
+        <p className="text-[11px] text-muted-foreground">
+          Each line and column stays exactly where it is; only the values you change are rewritten.
+          {(selection.columns ?? 0) > 1 ? " Keep the line breaks and the spaces between columns." : " Longer text wraps within the original lines."}
+        </p>
       </div>
       <label className="flex items-center justify-between text-xs">Use overlay instead of native replacement <Switch checked={overlay} onCheckedChange={setOverlay} /></label>
-      <Button type="submit" className="w-full" loading={busy} disabled={disabled || value === selection.text}>Add change</Button>
+      <Button type="submit" className="w-full" loading={busy} disabled={disabled || selection.loading || value === selection.text}>Add change</Button>
     </form>
   );
 }

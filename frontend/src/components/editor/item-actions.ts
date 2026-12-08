@@ -11,6 +11,8 @@ export function itemApi(jobId: string, itemId: string) {
     addField: (fieldId: string, newValue: string) => api.post<JobItem>(`${base}/changes/field`, { field_id: fieldId, new_value: newValue }),
     addRegion: (page: number, rect: number[], newText: string, mode = "auto") =>
       api.post<JobItem>(`${base}/changes/region`, { page, rect, new_text: newText, mode }),
+    regionText: (page: number, rect: number[]) =>
+      api.post<{ text: string; has_text: boolean; rows: number; columns: number }>(`${base}/region-text`, { page, rect }),
     findReplace: (body: { find: string; replace: string; case_sensitive: boolean; whole_word: boolean }) =>
       api.post<JobItem>(`${base}/changes/find-replace`, body),
     update: (changeId: string, patch: Partial<Pick<Change, "status" | "new_text" | "align" | "mode" | "dx" | "dy">> & { font_size?: number | null }) =>

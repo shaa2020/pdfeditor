@@ -5,7 +5,7 @@ import { AlertTriangle, Check, CheckCheck, RotateCcw, Trash2, X } from "lucide-r
 import type { Change, ChangeResult, JobItem } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input, NativeSelect } from "@/components/ui/input";
+import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Notice } from "@/components/common";
 import { cn } from "@/lib/utils";
@@ -119,19 +119,29 @@ export function ChangeDetail({
 
       <div className="space-y-1.5">
         <Label className="text-xs text-muted-foreground">Original value</Label>
-        <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm break-words">{change.original_text || <span className="text-muted-foreground">(empty area)</span>}</div>
+        <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm break-words whitespace-pre-wrap">{change.original_text || <span className="text-muted-foreground">(empty area)</span>}</div>
         {change.context && change.context !== change.original_text && (
           <div className="text-[11px] text-muted-foreground break-words">Context: {change.context.replace("[[", "«").replace("]]", "»")}</div>
         )}
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="new-text" className="text-xs text-muted-foreground">Replacement value</Label>
-        <div className="flex gap-2">
-          <Input id="new-text" value={text} onChange={(e) => setText(e.target.value)} disabled={readOnly} />
-          {!readOnly && text !== change.new_text && (
-            <Button size="sm" className="h-9" loading={busy} onClick={() => run(() => ia.update(change.id, { new_text: text }))}>Save</Button>
-          )}
-        </div>
+        {change.source === "manual" ? (
+          <div className="space-y-2">
+            <Textarea id="new-text" value={text} onChange={(e) => setText(e.target.value)} disabled={readOnly}
+              rows={Math.min(10, Math.max(2, text.split("\n").length + 1))} className="font-mono text-xs whitespace-pre" />
+            {!readOnly && text !== change.new_text && (
+              <Button size="sm" className="h-9 w-full" loading={busy} onClick={() => run(() => ia.update(change.id, { new_text: text }))}>Save</Button>
+            )}
+          </div>
+        ) : (
+          <div className="flex gap-2">
+            <Input id="new-text" value={text} onChange={(e) => setText(e.target.value)} disabled={readOnly} />
+            {!readOnly && text !== change.new_text && (
+              <Button size="sm" className="h-9" loading={busy} onClick={() => run(() => ia.update(change.id, { new_text: text }))}>Save</Button>
+            )}
+          </div>
+        )}
       </div>
 
       {warnings.length > 0 && (

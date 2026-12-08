@@ -3,6 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -286,6 +287,24 @@ def add_region_change(job_id: uuid.UUID, item_id: uuid.UUID, body: RegionChangeI
     _save_changes(item, (item.changes or []) + [change])
     db.commit()
     return item
+
+
+class RegionTextIn(BaseModel):
+    page: int
+    rect: list[float]
+
+
+@router.post("/{job_id}/items/{item_id}/region-text")
+def get_region_text(job_id: uuid.UUID, item_id: uuid.UUID, body: RegionTextIn, db: Session = Depends(get_db),
+                    _: User = Depends(get_current_user)):
+    job = get_job_or_404(db, job_id)
+    item = get_item_or_404(db, job, item_id)
+    if len(body.rect) != 4:
+        raise HTTPException(400, "rect must have four numbers.")
+    try:
+        return editing.region_text(item, body.page, body.rect)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @router.post("/{job_id}/items/{item_id}/changes/find-replace", response_model=JobItemOut)

@@ -113,6 +113,7 @@ class Match:
     at_segment_end: bool = False
     source: str = "text"
     confidence: float | None = None
+    align: str = "auto"  # left | right | center, detected from the column the text sits in
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -488,6 +489,66 @@ def build_pattern(find: str, case_sensitive: bool = False, whole_word: bool = Fa
     return re.compile(body, 0 if case_sensitive else re.IGNORECASE)
 
 
+def line_segments(line: Line) -> list[tuple[int, int]]:
+    """Split a visual line into runs separated by wide gaps (table columns).
+
+    Returns (start, end) character ranges; ordinary word spaces do not split.
+    """
+    size = max((s.size for s in line.styles), default=10.0)
+    gap_limit = 0.9 * size
+    segments: list[tuple[int, int]] = []
+    start = None
+    last_visible = None
+    for i, ch in enumerate(line.chars):
+        if ch.c.isspace():
+            continue
+        if start is None:
+            start = i
+        elif last_visible is not None and ch.bbox[0] - line.chars[last_visible].bbox[2] > gap_limit:
+            segments.append((start, last_visible + 1))
+            start = i
+        last_visible = i
+    if start is not None and last_visible is not None:
+        segments.append((start, last_visible + 1))
+    return segments
+
+
+def _segment_rects(lines: list[Line]) -> list[tuple[float, float, float, float]]:
+    rects = []
+    for ln in lines:
+        for a, b in line_segments(ln):
+            vis = [c.bbox for c in ln.chars[a:b] if not c.c.isspace()]
+            if vis:
+                rects.append(_union(vis))
+    return rects
+
+
+def detect_alignment(rect: Iterable[float], page_lines: list[Line] | None, tol: float = 1.0) -> str:
+    """Guess how text in ``rect`` is aligned by looking for other rows in the same column.
+
+    A value whose right edge lines up with values on other rows (but whose left
+    edge does not) sits in a right-aligned column, and so on. Returns "auto"
+    when nothing lines up.
+    """
+    r = list(rect)
+    votes = {"left": 0, "right": 0, "center": 0}
+    for o in _segment_rects(page_lines or []):
+        if abs(o[1] - r[1]) < 1.0 and abs(o[3] - r[3]) < 1.0:
+            continue  # same row
+        same_l, same_r = abs(o[0] - r[0]) < tol, abs(o[2] - r[2]) < tol
+        same_c = abs((o[0] + o[2]) / 2 - (r[0] + r[2]) / 2) < tol
+        if same_l and same_r:
+            continue  # identical width: tells nothing
+        if same_r:
+            votes["right"] += 1
+        elif same_l:
+            votes["left"] += 1
+        elif same_c:
+            votes["center"] += 1
+    best = max(votes, key=lambda k: votes[k])
+    return best if votes[best] else "auto"
+
+
 def _match_from_span(line: Line, start: int, end: int, page_width: float,
                      page_lines: list[Line] | None = None) -> Match:
     chars = line.chars[start:end]
@@ -539,7 +600,23 @@ def _match_from_span(line: Line, start: int, end: int, page_width: float,
         at_segment_end=not right_neighbors,
         source=line.source,
         confidence=line.confidence,
+        align=_match_align(line, start, end, rect, page_lines),
     )
+
+
+def _match_align(line: Line, start: int, end: int, rect, page_lines: list[Line] | None) -> str:
+    """Alignment of the column a match sits in, judged on the whole cell it belongs to."""
+    for a, b in line_segments(line):
+        if a <= start < b or a < end <= b:
+            vis = [c.bbox for c in line.chars[a:b] if not c.c.isspace()]
+            covers = a >= start and b <= end  # the match is the whole cell
+            align = detect_alignment(_union(vis), page_lines) if vis else "auto"
+            if align == "right" and not covers and end < b:
+                return "auto"  # text after the match keeps its place only if we anchor left
+            if align == "left" and not covers and start > a:
+                return "auto"
+            return align
+    return "auto"
 
 
 def find_matches(
@@ -568,6 +645,64 @@ def find_matches(
     return matches
 
 
+COLUMN_SEP = "   "  # how columns of a selection are shown/edited as text
+_COLUMN_SPLIT = re.compile(r"\t+| {2,}")
+
+
+def selection_parts(doc: pymupdf.Document, page_no: int, rect: list[float],
+                    lines: list[Line] | None = None) -> list[list[dict[str, Any]]]:
+    """Text inside a selected rectangle as rows of cells, each with its own position and style.
+
+    Rows are visual lines; cells are runs separated by wide gaps (table columns).
+    Only characters whose centre lies in the rectangle are included.
+    """
+    r = pymupdf.Rect(rect)
+    lines = lines if lines is not None else extract_lines(doc)
+    page_lines = [ln for ln in lines if ln.page == page_no]
+    cells: list[dict[str, Any]] = []
+    for ln in page_lines:
+        for a, b in line_segments(ln):
+            inside = [i for i in range(a, b) if r.contains(pymupdf.Point(
+                (ln.chars[i].bbox[0] + ln.chars[i].bbox[2]) / 2, (ln.chars[i].bbox[1] + ln.chars[i].bbox[3]) / 2))]
+            if not inside:
+                continue
+            i0, i1 = inside[0], inside[-1] + 1
+            chars = ln.chars[i0:i1]
+            vis = [c for c in chars if not c.c.isspace()]
+            if not vis:
+                continue
+            style = ln.styles[vis[0].style] if ln.styles else TextStyle("Helvetica", 10, 0, 0)
+            cell_rect = _union(c.bbox for c in vis)
+            whole = i0 == a and i1 == b
+            cells.append({
+                "text": "".join(c.c for c in chars).strip(),
+                "rect": [round(v, 3) for v in cell_rect],
+                "origin": [round(vis[0].origin[0], 3), round(vis[0].origin[1], 3)],
+                "style": style.to_dict(),
+                "align": detect_alignment(cell_rect, page_lines) if whole else "left",
+                "numeric": is_numeric_text("".join(c.c for c in chars)),
+                "source": ln.source,
+            })
+    # group cells into rows by baseline
+    rows: list[list[dict[str, Any]]] = []
+    for cell in sorted(cells, key=lambda c: (c["origin"][1], c["rect"][0])):
+        size = cell["style"]["size"]
+        for row in rows:
+            if abs(row[0]["origin"][1] - cell["origin"][1]) <= max(1.0, 0.25 * size):
+                row.append(cell)
+                break
+        else:
+            rows.append([cell])
+    for row in rows:
+        row.sort(key=lambda c: c["rect"][0])
+    rows.sort(key=lambda row: row[0]["origin"][1])
+    return rows
+
+
+def selection_text(rows: list[list[dict[str, Any]]]) -> str:
+    return "\n".join(COLUMN_SEP.join(c["text"] for c in row) for row in rows)
+
+
 def text_in_rect(doc: pymupdf.Document, page_no: int, rect: list[float],
                  lines: list[Line] | None = None) -> dict[str, Any]:
     """Return text and style information found inside a manually selected rectangle."""
@@ -594,12 +729,14 @@ def text_in_rect(doc: pymupdf.Document, page_no: int, rect: list[float],
     origin = [visible[0].origin[0], visible[0].origin[1]] if visible else [r.x0, r.y1 - r.height * 0.2]
     if style is None:
         style = TextStyle("Helvetica", max(6.0, min(14.0, r.height * 0.75)), 0, 0)
+    rows = selection_parts(doc, page_no, rect, lines) if visible else []
     return {
-        "text": text,
+        "text": selection_text(rows) if rows else text,
         "rect": [round(v, 3) for v in tight],
         "origin": [round(v, 3) for v in origin],
         "style": style.to_dict(),
         "has_text": bool(visible),
+        "rows": rows,
     }
 
 
@@ -628,7 +765,7 @@ def change_from_match(match: Match, new_text: str, *, source: str, **extra: Any)
         "original_text": match.text,
         "new_text": new_text,
         "mode": "overlay" if match.source == "ocr" else "auto",
-        "align": "auto",
+        "align": match.align or "auto",
         "font_size": None,
         "dx": 0.0,
         "dy": 0.0,
@@ -702,11 +839,75 @@ def _supports_latin(text: str) -> bool:
         return False
 
 
+# Full fonts installed on the server, used when an embedded (subset) font lacks a
+# character the user typed. Metric-compatible open fonts stand in for common
+# commercial ones (same character widths, so nothing shifts).
+FONT_DIRS = ["/usr/share/fonts", "/usr/local/share/fonts"]
+_FONT_ALIASES = {
+    "arial": "liberationsans", "arialmt": "liberationsans", "helvetica": "liberationsans",
+    "helveticaneue": "liberationsans", "arimo": "liberationsans", "nimbussans": "liberationsans",
+    "timesnewroman": "liberationserif", "timesnewromanpsmt": "liberationserif", "times": "liberationserif",
+    "timesroman": "liberationserif", "timesnewromanps": "liberationserif",
+    "tinos": "liberationserif", "couriernew": "liberationmono", "couriernewpsmt": "liberationmono",
+    "courier": "liberationmono", "cousine": "liberationmono", "calibri": "carlito", "cambria": "caladea",
+    "verdana": "dejavusans", "tahoma": "dejavusans", "segoeui": "opensans", "georgia": "dejavuserif",
+}
+_METRIC_COMPATIBLE = {"liberationsans", "liberationserif", "liberationmono", "carlito", "caladea"}
+_STYLE_WORDS = {"regular": "", "book": "", "roman": "", "normal": "", "bold": "b", "italic": "i",
+                "oblique": "i", "bolditalic": "bi", "boldoblique": "bi"}
+_font_index: dict[tuple[str, str], str] | None = None
+
+
+def _norm_font_name(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.split("+", 1)[-1].lower())
+
+
+def _system_fonts() -> dict[tuple[str, str], str]:
+    """{(family, style): path} for installed .ttf/.otf files, keyed by normalised file name."""
+    global _font_index
+    if _font_index is None:
+        import os
+
+        index: dict[tuple[str, str], str] = {}
+        for root_dir in FONT_DIRS:
+            for root, _, files in os.walk(root_dir):
+                for fn in files:
+                    if not fn.lower().endswith((".ttf", ".otf")):
+                        continue
+                    stem = fn.rsplit(".", 1)[0]
+                    family, _, style = stem.partition("-")
+                    style_key = _STYLE_WORDS.get(_norm_font_name(style or "regular"))
+                    if style_key is None:
+                        continue
+                    index.setdefault((_norm_font_name(family), style_key), os.path.join(root, fn))
+        _font_index = index
+    return _font_index
+
+
+def _split_style(name: str) -> tuple[str, str]:
+    """('ArialMT-BoldItalic') -> ('arialmt', 'bi'); style words inside the name are stripped."""
+    n = _norm_font_name(name)
+    style = ""
+    changed = True
+    while changed:
+        changed = False
+        for word, key in (("psmt", ""), ("mt", ""), ("bolditalic", "bi"), ("boldoblique", "bi"), ("bold", "b"),
+                          ("italic", "i"), ("oblique", "i"), ("regular", "")):
+            if n.endswith(word) and len(n) > len(word) + 2:
+                n = n[: -len(word)]
+                style = style or key
+                changed = True
+                break
+    return n, style
+
+
 class FontResolver:
     """Find the best font for replacement text on a page.
 
     Preference order: the original embedded font (only if every glyph needed is
-    present) -> a matching standard (Base14) font -> a Unicode fallback font.
+    present) -> the full version of that font installed on the server (or a
+    metric-compatible equivalent) -> a matching standard (Base14) font -> a
+    Unicode fallback font.
     """
 
     def __init__(self, doc: pymupdf.Document):
@@ -732,6 +933,29 @@ class FontResolver:
         self._embedded[page.number] = found
         return found
 
+    def _system_font(self, style: TextStyle, text: str) -> dict[str, Any] | None:
+        fonts = _system_fonts()
+        family, name_style = _split_style(style.font)
+        wanted = name_style or ("b" if style.bold else "") + ("i" if style.italic else "")
+        for fam in (family, _FONT_ALIASES.get(family)):
+            if not fam:
+                continue
+            path = fonts.get((fam, wanted)) or fonts.get((fam, ""))
+            if not path:
+                continue
+            try:
+                font = pymupdf.Font(fontfile=path)
+                if not all(c.isspace() or font.has_glyph(ord(c)) for c in text):
+                    continue
+            except Exception:
+                continue
+            exact = fam == family or fam in _METRIC_COMPATIBLE
+            note = None if exact else (f"Original font '{style.font.split('+', 1)[-1]}' lacks some characters; "
+                                       f"used the similar font '{font.name}'.")
+            return {"fontname": "S" + re.sub(r"[^A-Za-z0-9]", "", font.name)[:20], "font": font,
+                    "buffer": None, "substituted": not exact, "note": note}
+        return None
+
     def resolve(self, page: pymupdf.Page, style: TextStyle, text: str) -> dict[str, Any]:
         """Return {fontname, font(Font), buffer|None, substituted(bool), note}"""
         emb = self._embedded_fonts(page)
@@ -745,6 +969,9 @@ class FontResolver:
                             "substituted": False, "note": None}
             except Exception:
                 pass
+        system = self._system_font(style, text)
+        if system:
+            return system
         code = _base14_for(style)
         base = pymupdf.Font(code)
         if all(c.isspace() or base.has_glyph(ord(c)) for c in text):
@@ -828,7 +1055,17 @@ def _plan_text(change: dict[str, Any], resolver: FontResolver, page: pymupdf.Pag
     if align == "auto":
         align = "right" if change.get("numeric") and change.get("at_segment_end") else "left"
 
-    width = font.text_length(new_text, fontsize=size)
+    # A stand-in font has different glyph widths: stretch/squeeze it horizontally so the
+    # original text would have had its original width, keeping the look and the spacing.
+    hscale = 1.0
+    original = (change.get("original_text") or "").strip()
+    if font_info["substituted"] and original and not change.get("ocr") and rect.width > 2:
+        natural = font.text_length(original, fontsize=size)
+        if natural > 0:
+            hscale = min(1.2, max(0.8, rect.width / natural))
+            if abs(hscale - 1) < 0.02:
+                hscale = 1.0
+    width = font.text_length(new_text, fontsize=size) * hscale
     min_x = float(change.get("min_x", rect.x0 - 50))
     max_x = float(change.get("max_x", page.rect.width - 18))
     if align == "right":
@@ -845,11 +1082,11 @@ def _plan_text(change: dict[str, Any], resolver: FontResolver, page: pymupdf.Pag
         scale = available / width
         if scale >= min_font_scale:
             size = size * scale
-            width = font.text_length(new_text, fontsize=size)
+            width = font.text_length(new_text, fontsize=size) * hscale
             warnings.append(f"Font size reduced to {size:.1f}pt so the replacement fits the available space.")
         else:
             size = size * min_font_scale
-            width = font.text_length(new_text, fontsize=size)
+            width = font.text_length(new_text, fontsize=size) * hscale
             warnings.append("Replacement text is longer than the available space and may overlap nearby content.")
             overflow = True
     if align == "right":
@@ -872,6 +1109,7 @@ def _plan_text(change: dict[str, Any], resolver: FontResolver, page: pymupdf.Pag
         "x": x,
         "y": y,
         "rgb": rgb,
+        "hscale": hscale,
         "inserted": inserted,
         "warnings": warnings,
         "overflow": overflow,
@@ -939,10 +1177,13 @@ def _apply_page(
             native.append(ch)
 
     # backgrounds must be sampled before anything is changed
-    backgrounds = {ch["id"]: _sample_background(page, pymupdf.Rect(ch["rect"])) for ch in overlay}
+    backgrounds = {ch["id"]: _sample_background(page, pymupdf.Rect(ch["rect"])) for ch in overlay
+                   if not ch.get("insert_only")}
 
-    if native:
+    if any(not ch.get("insert_only") for ch in native):
         for ch in native:
+            if ch.get("insert_only"):
+                continue
             r = pymupdf.Rect(ch["rect"])
             # inset vertically to avoid touching glyphs on adjacent lines
             inset = min(r.height * 0.2, 2.0)
@@ -952,6 +1193,8 @@ def _apply_page(
                               text=pymupdf.PDF_REDACT_TEXT_REMOVE)
 
     for ch in overlay:
+        if ch.get("insert_only"):
+            continue
         r = pymupdf.Rect(ch["rect"])
         # Scanned text has blurred edges: cover OCR boxes more generously.
         pad_x, pad_y = (max(1.2, r.height * 0.15), max(0.8, r.height * 0.12)) if ch.get("ocr") else (0.8, 0.5)
@@ -969,9 +1212,10 @@ def _apply_page(
                 writer = pymupdf.TextWriter(page.rect)
                 if off is None:
                     off = _textwriter_offset(doc, page_no)
-                writer.append((plan["x"] + off.x, plan["y"] + off.y), ch["new_text"], font=fi["font"],
-                              fontsize=plan["size"])
-                writer.write_text(page, color=plan["rgb"])
+                at = pymupdf.Point(plan["x"] + off.x, plan["y"] + off.y)
+                writer.append(at, ch["new_text"], font=fi["font"], fontsize=plan["size"])
+                morph = (at, pymupdf.Matrix(plan["hscale"], 1)) if plan["hscale"] != 1.0 else None
+                writer.write_text(page, color=plan["rgb"], morph=morph)
             res.applied = True
             res.mode_used = "overlay" if ch in overlay else "native"
             res.font_used = fi["font"].name
@@ -985,6 +1229,148 @@ def _apply_page(
             res.warnings.append(f"Could not apply change: {exc}")
         results[ch["id"]] = res
     return results
+
+
+def _expand_rows(ch: dict[str, Any], doc: pymupdf.Document, resolver: "FontResolver"
+                 ) -> tuple[list[dict[str, Any]], list[str]]:
+    """Turn an area change into one change per edited cell, so the layout is kept.
+
+    * Same number of lines and columns as the original: each cell that changed
+      is replaced at its own position and alignment; unchanged cells are left
+      untouched.
+    * A paragraph (one cell per line): the new text is wrapped to the original
+      paragraph width and written on the original baselines.
+    * Otherwise each line is rewritten in place, left-anchored where it started.
+    Lines are never merged into one.
+    """
+    rows: list[list[dict[str, Any]]] = ch["rows"]
+    page = doc[int(ch["page"])]
+    page_w = page.rect.width
+    new = (ch.get("new_text") or "").replace("\r", "").strip("\n")
+    new_rows = new.split("\n")
+    keep = {k: v for k, v in ch.items() if k not in (
+        "rows", "id", "rect", "origin", "style", "new_text", "original_text", "align", "min_x", "max_x",
+        "numeric", "at_segment_end")}
+
+    def sub(i: int, cell: dict[str, Any], text: str, **kw: Any) -> dict[str, Any]:
+        d = dict(keep, id=f"{ch['id']}~{i}", rect=cell["rect"], origin=cell["origin"], style=cell["style"],
+                 original_text=cell["text"], new_text=text, numeric=cell.get("numeric", False), at_segment_end=True)
+        align = cell.get("align") or "auto"
+        d["align"] = align if align != "auto" else ("right" if cell.get("numeric") else "left")
+        d.update(kw)
+        return d
+
+    def cells_of(row: list[dict[str, Any]], text: str) -> list[str] | None:
+        """Split one edited line into the row's cells: by column spacing, else by word count."""
+        text = text.strip()
+        if len(row) == 1:
+            return [text]
+        cols = [t.strip() for t in _COLUMN_SPLIT.split(text)] if text else []
+        if len(cols) == len(row):
+            return cols
+        words = text.split()
+        counts = [len(c["text"].split()) for c in row]
+        if len(words) == sum(counts):
+            out, i = [], 0
+            for n in counts:
+                out.append(" ".join(words[i:i + n]))
+                i += n
+            return out
+        return None
+
+    def row_cell(row: list[dict[str, Any]]) -> dict[str, Any]:
+        """A whole row treated as one cell (left-anchored at its first cell)."""
+        return {"text": " ".join(c["text"] for c in row), "rect": list(_union(c["rect"] for c in row)),
+                "origin": row[0]["origin"], "style": row[0]["style"], "align": "left", "numeric": False}
+
+    # 1) same lines: cell by cell, or a whole line where its cells cannot be matched
+    if len(new_rows) == len(rows):
+        subs, warnings = [], []
+        for ri, (row, text) in enumerate(zip(rows, new_rows)):
+            cells = cells_of(row, text)
+            if cells is None:
+                rc = row_cell(row)
+                if text.strip() != rc["text"]:
+                    subs.append(sub(ri * 1000, rc, text.strip(), align="left", min_x=rc["rect"][0],
+                                    max_x=page_w - 18.0))
+                if not warnings:
+                    warnings.append("A line's columns did not match the original, so that line was written from its "
+                                    "first column. Keep the same words, or at least two spaces between columns, to "
+                                    "keep every value in place.")
+                continue
+            for ci, (cell, ctext) in enumerate(zip(row, cells)):
+                if ctext == cell["text"]:
+                    continue
+                min_x = row[ci - 1]["rect"][2] + 2 if ci > 0 else 18.0
+                max_x = row[ci + 1]["rect"][0] - 2 if ci + 1 < len(row) else page_w - 18.0
+                subs.append(sub(ri * 1000 + ci, cell, ctext, min_x=min_x, max_x=max_x))
+        return subs, warnings
+
+    # 2) different number of lines: re-wrap the text over the original lines (paragraphs)
+    cells = [row[0] if len(row) == 1 else row_cell(row) for row in rows]
+    style = _style_from_dict(cells[0]["style"])
+    size = style.size
+    font = resolver.resolve(page, style, new.replace("\n", " "))["font"]
+    x0 = min(c["rect"][0] for c in cells)
+    width = max(c["rect"][2] for c in cells) - x0
+    if len(cells) == 1:  # a single line may use the room up to the margin
+        width = max(width, min(float(ch.get("max_x", page_w - 18.0)), page_w - 18.0) - x0)
+    baselines = [c["origin"][1] for c in cells]
+    steps = sorted(b - a for a, b in zip(baselines, baselines[1:]) if b > a)
+    step = steps[len(steps) // 2] if steps else size * 1.2
+    wrapped: list[str] = []
+    for para in new.split("\n"):
+        words = para.split()
+        if not words:
+            wrapped.append("")
+            continue
+        cur = words[0]
+        for w in words[1:]:
+            if font.text_length(f"{cur} {w}", fontsize=size) <= width + 0.5:
+                cur = f"{cur} {w}"
+            else:
+                wrapped.append(cur)
+                cur = w
+        wrapped.append(cur)
+    subs, warnings = [], []
+    if any(len(row) > 1 for row in rows):
+        warnings.append("The number of lines changed, so the text was re-wrapped over the original lines "
+                        "instead of being kept in its columns.")
+    for i in range(max(len(wrapped), len(cells))):
+        text = wrapped[i] if i < len(wrapped) else ""
+        if i < len(cells):
+            if text == cells[i]["text"]:
+                continue
+            subs.append(sub(i, cells[i], text, align="left", min_x=x0, max_x=x0 + width, font_size=size))
+        else:
+            y = baselines[-1] + step * (i - len(cells) + 1)
+            extra = {"rect": [x0, y - size * 0.8, x0 + font.text_length(text, fontsize=size), y + size * 0.2],
+                     "origin": [x0, y], "style": cells[0]["style"], "text": ""}
+            subs.append(sub(i, extra, text, align="left", min_x=x0, max_x=x0 + width, font_size=size,
+                            insert_only=True))
+            if not any("more lines" in w for w in warnings):
+                warnings.append("The new text needs more lines than the original; check that the extra "
+                                "lines do not overlap the content below.")
+    return subs, warnings
+
+
+def _merge_results(cid: str, results: list[ChangeResult]) -> ChangeResult:
+    if not results:
+        return ChangeResult(id=cid, applied=True, warnings=["No text was changed."])
+    merged = ChangeResult(id=cid, applied=all(r.applied for r in results))
+    merged.mode_used = results[0].mode_used
+    merged.font_used = results[0].font_used
+    merged.font_substituted = any(r.font_substituted for r in results)
+    merged.final_size = results[0].final_size
+    rects = [r.inserted_rect for r in results if r.inserted_rect]
+    merged.inserted_rect = [round(v, 2) for v in _union(rects)] if rects else None
+    merged.verified = all(r.verified for r in results)
+    merged.overflow = any(r.overflow for r in results)
+    merged.requires_review = any(r.requires_review for r in results)
+    merged.warnings = list(dict.fromkeys(w for r in results for w in r.warnings))
+    errors = [r.error for r in results if r.error]
+    merged.error = errors[0] if errors else None
+    return merged
 
 
 def apply_changes(
@@ -1003,8 +1389,23 @@ def apply_changes(
     resolver = FontResolver(work)
     all_results: dict[str, ChangeResult] = {}
 
-    by_page: dict[int, list[dict[str, Any]]] = {}
+    # Area changes carry their layout (rows/cells): expand them into one change per edited cell.
+    expanded: list[dict[str, Any]] = []
+    parts_of: dict[str, list[str]] = {}
+    layout_warnings: dict[str, list[str]] = {}
     for ch in active:
+        if ch.get("rows") and 0 <= int(ch["page"]) < work.page_count:
+            subs, warns = _expand_rows(ch, work, resolver)
+            layout_warnings[ch["id"]] = warns
+            if subs is not None:
+                parts_of[ch["id"]] = [s["id"] for s in subs]
+                expanded.extend(subs)
+                continue
+            ch = {k: v for k, v in ch.items() if k != "rows"}
+        expanded.append(ch)
+
+    by_page: dict[int, list[dict[str, Any]]] = {}
+    for ch in expanded:
         by_page.setdefault(int(ch["page"]), []).append(ch)
 
     for page_no, page_changes in sorted(by_page.items()):
@@ -1056,8 +1457,14 @@ def apply_changes(
     work.save(out, garbage=3, deflate=True)
     pristine.close()
     work.close()
-    ordered = [all_results.get(c["id"], ChangeResult(id=c["id"], applied=False, error="Not processed"))
-               for c in active]
+    ordered = []
+    for c in active:
+        if c["id"] in parts_of:
+            res = _merge_results(c["id"], [all_results[i] for i in parts_of[c["id"]] if i in all_results])
+        else:
+            res = all_results.get(c["id"], ChangeResult(id=c["id"], applied=False, error="Not processed"))
+        res.warnings = layout_warnings.get(c["id"], []) + res.warnings
+        ordered.append(res)
     return out.getvalue(), ordered
 
 

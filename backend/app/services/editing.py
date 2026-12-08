@@ -117,7 +117,21 @@ def change_for_region(item: EditingJobItem, page: int, rect: list[float], new_te
         "status": "pending",
         "warnings": warnings,
         "needs_review": bool(warnings),
+        "rows": info.get("rows") or None,  # layout of the selection: kept cell by cell when applied
     }
+
+
+def region_text(item: EditingJobItem, page: int, rect: list[float]) -> dict[str, Any]:
+    """Text in a selected area as it will be edited: lines on separate rows, columns spaced apart."""
+    data = base_bytes(item)
+    pdf, lines = doc_service.lines_for(item.document, data)
+    if page < 0 or page >= pdf.page_count:
+        raise ValueError("Page does not exist.")
+    info = pdf_engine.text_in_rect(pdf, page, rect, lines)
+    pdf.close()
+    rows = info.get("rows") or []
+    return {"text": info["text"] if info["has_text"] else "", "has_text": info["has_text"],
+            "rows": len(rows), "columns": max((len(r) for r in rows), default=0)}
 
 
 def find_replace_changes(item: EditingJobItem, rules: list[dict[str, Any]]) -> list[dict[str, Any]]:

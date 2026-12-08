@@ -420,3 +420,30 @@ def test_direct_upload_via_storage(client, monkeypatch):
                        json={"key": "incoming/other-user/x.pdf", "filename": "x.pdf"}).status_code == 403
     assert client.post("/api/documents/upload-complete",
                        json={"key": up["key"], "filename": "big.pdf"}).status_code == 404
+
+
+def test_region_text_and_layout_preserving_area_edit(client):
+    """The editor shows selected text with its lines/columns, and an area edit keeps every cell in place."""
+    doc = upload(client, [("layout.pdf", make_invoice())])[0]["document"]
+    job = client.post("/api/jobs", json={"kind": "single", "document_ids": [doc["id"]]}).json()
+    base = f"/api/jobs/{job['id']}/items/{job['items'][0]['id']}"
+    lines = client.get(f"/api/documents/{doc['id']}/text").json()["lines"]
+    labels = [l for l in lines if l["text"] in ("Invoice date:", "Due date:")]
+    values = [l for l in lines if l["text"] in ("15-01-2026", "14-02-2026")]
+    x0 = min(l["bbox"][0] for l in labels) - 1
+    x1 = max(l["bbox"][2] for l in values) + 1
+    y0 = min(l["bbox"][1] for l in labels) - 1
+    y1 = max(l["bbox"][3] for l in labels) + 1
+    rt = client.post(f"{base}/region-text", json={"page": 0, "rect": [x0, y0, x1, y1]}).json()
+    assert rt["text"] == "Invoice date:   15-01-2026\nDue date:   14-02-2026" and rt["columns"] == 2
+    item = client.post(f"{base}/changes/region", json={"page": 0, "rect": [x0, y0, x1, y1],
+                                                        "new_text": "Invoice date: 16-01-2026\nDue date: 15-02-2026"}).json()
+    change = item["changes"][0]
+    client.patch(f"{base}/changes/{change['id']}", json={"status": "approved"})
+    pdf = client.get(f"{base}/preview?k=t&approved_only=true").content
+    page = pymupdf.open(stream=pdf, filetype="pdf")[0]
+    words = {w[4]: w[:4] for w in page.get_text("words")}
+    original = {l["text"]: l["bbox"] for l in values}
+    assert abs(words["16-01-2026"][0] - original["15-01-2026"][0]) < 0.6
+    assert abs(words["15-02-2026"][0] - original["14-02-2026"][0]) < 0.6
+    assert "Invoice" in words and abs(words["Invoice"][0] - min(l["bbox"][0] for l in labels)) < 0.6
