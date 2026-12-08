@@ -62,18 +62,18 @@ function UsersCard() {
   const [busy, setBusy] = useState(false);
   return (
     <Card>
-      <CardHeader className="flex-row items-center justify-between">
+      <CardHeader className="flex-row items-start justify-between gap-3">
         <div><CardTitle>Users</CardTitle><CardDescription>Admins manage users. Editors can upload and edit. Viewers have read-only access.</CardDescription></div>
         <Button size="sm" onClick={() => setOpen(true)}><Plus /> Add user</Button>
       </CardHeader>
-      <CardContent className="p-0">
-        <Table>
+      <CardContent className="p-0 max-md:px-4 max-md:pb-4">
+        <Table stacked>
           <THead><TR><TH>User</TH><TH>Role</TH><TH>Last sign-in</TH><TH>Active</TH></TR></THead>
           <TBody>
             {(data ?? []).map((u) => (
               <TR key={u.id}>
                 <TD><div className="font-medium">{u.full_name || u.email}</div><div className="text-xs text-muted-foreground">{u.email}</div></TD>
-                <TD>
+                <TD data-label="Role">
                   <NativeSelect className="h-8 w-32" value={u.role} disabled={u.id === me?.id}
                     onChange={(e) => api.patch(`/auth/users/${u.id}`, { role: e.target.value }).then(() => { toast.success("Role updated"); reload(true); }).catch((err) => toast.error(err.message))}>
                     <option value="admin">Admin</option>
@@ -81,8 +81,8 @@ function UsersCard() {
                     <option value="viewer">Viewer</option>
                   </NativeSelect>
                 </TD>
-                <TD className="text-sm">{formatDate(u.last_login_at, true)}</TD>
-                <TD><Switch checked={u.is_active} disabled={u.id === me?.id} onCheckedChange={(v) => api.patch(`/auth/users/${u.id}`, { is_active: v }).then(() => reload(true)).catch((err) => toast.error(err.message))} /></TD>
+                <TD data-label="Last sign-in" className="text-sm">{formatDate(u.last_login_at, true)}</TD>
+                <TD data-label="Active"><Switch checked={u.is_active} disabled={u.id === me?.id} onCheckedChange={(v) => api.patch(`/auth/users/${u.id}`, { is_active: v }).then(() => reload(true)).catch((err) => toast.error(err.message))} /></TD>
               </TR>
             ))}
           </TBody>

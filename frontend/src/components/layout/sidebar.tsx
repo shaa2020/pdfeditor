@@ -1,37 +1,103 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Building2, FileStack, FileText, History, LayoutDashboard, Layers, Settings, FilePen } from "lucide-react";
+import { Building2, FilePen, FileStack, History, LayoutDashboard, Layers, Settings, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export const NAV = [
-  { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/companies", label: "Companies", icon: Building2 },
-  { href: "/documents", label: "All Documents", icon: FileStack },
-  { href: "/editor", label: "Single PDF Editor", icon: FilePen },
-  { href: "/bulk", label: "Bulk Editor", icon: Layers },
-  { href: "/history", label: "Editing History", icon: History },
-  { href: "/settings", label: "Settings", icon: Settings },
+export interface NavItem {
+  href: string;
+  label: string;
+  short: string;
+  icon: LucideIcon;
+}
+
+export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
+  {
+    label: "Library",
+    items: [
+      { href: "/", label: "Dashboard", short: "Home", icon: LayoutDashboard },
+      { href: "/companies", label: "Companies", short: "Companies", icon: Building2 },
+      { href: "/documents", label: "All documents", short: "Documents", icon: FileStack },
+    ],
+  },
+  {
+    label: "Editing",
+    items: [
+      { href: "/editor", label: "Edit one PDF", short: "Edit", icon: FilePen },
+      { href: "/bulk", label: "Bulk editor", short: "Bulk", icon: Layers },
+      { href: "/history", label: "Editing history", short: "History", icon: History },
+    ],
+  },
 ];
 
+export const SETTINGS_ITEM: NavItem = { href: "/settings", label: "Settings", short: "Settings", icon: Settings };
+
+export const NAV: NavItem[] = [...NAV_GROUPS.flatMap((g) => g.items), SETTINGS_ITEM];
+
+export function isActive(pathname: string, href: string) {
+  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+}
+
+/** Full sidebar navigation (desktop). */
 export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   return (
-    <nav className="flex flex-col gap-0.5 px-3">
-      {NAV.map(({ href, label, icon: Icon }) => {
-        const active = href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+    <nav className="flex flex-col gap-6 px-3" aria-label="Main">
+      {NAV_GROUPS.map((group) => (
+        <div key={group.label}>
+          <div className="mb-1.5 px-3 text-xs font-medium text-sidebar-muted">{group.label}</div>
+          <ul className="flex flex-col gap-0.5">
+            {group.items.map((item) => (
+              <li key={item.href}>
+                <SidebarLink item={item} active={isActive(pathname, item.href)} onNavigate={onNavigate} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </nav>
+  );
+}
+
+export function SidebarLink({ item, active, onNavigate }: { item: NavItem; active: boolean; onNavigate?: () => void }) {
+  const Icon = item.icon;
+  return (
+    <Link
+      href={item.href}
+      onClick={onNavigate}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "group relative flex items-center gap-3 rounded-lg px-3 py-2 text-[14px] font-medium transition-colors",
+        active ? "bg-white/[0.07] text-sidebar-active" : "text-sidebar-foreground hover:bg-white/[0.04] hover:text-sidebar-active",
+      )}
+    >
+      {active && <span aria-hidden className="absolute -left-3 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-highlight" />}
+      <Icon className={cn("h-[18px] w-[18px] shrink-0", active ? "text-highlight" : "text-sidebar-muted group-hover:text-sidebar-foreground")} />
+      {item.label}
+    </Link>
+  );
+}
+
+/** Compact icon rail (tablet). */
+export function RailNav() {
+  const pathname = usePathname();
+  return (
+    <nav className="flex flex-col items-center gap-1 px-2" aria-label="Main">
+      {NAV.map((item) => {
+        const active = isActive(pathname, item.href);
+        const Icon = item.icon;
         return (
           <Link
-            key={href}
-            href={href}
-            onClick={onNavigate}
+            key={item.href}
+            href={item.href}
+            aria-current={active ? "page" : undefined}
             className={cn(
-              "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-              active ? "bg-primary/10 text-primary" : "text-sidebar-foreground hover:bg-accent hover:text-accent-foreground",
+              "flex w-full flex-col items-center gap-1 rounded-xl py-2 text-[11px] font-medium transition-colors",
+              active ? "bg-white/[0.08] text-sidebar-active" : "text-sidebar-muted hover:bg-white/[0.04] hover:text-sidebar-active",
             )}
           >
-            <Icon className="h-4 w-4" />
-            {label}
+            <Icon className={cn("h-5 w-5", active && "text-highlight")} />
+            {item.short}
           </Link>
         );
       })}
@@ -39,16 +105,29 @@ export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-export function Brand() {
+export function BrandMark({ className }: { className?: string }) {
+  // A folded page with a highlighter stroke across it.
   return (
-    <div className="flex items-center gap-2.5 px-6 py-5">
-      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm">
-        <FileText className="h-4 w-4" />
-      </div>
-      <div className="leading-tight">
-        <div className="text-sm font-semibold">DocuFlow</div>
-        <div className="text-[11px] text-muted-foreground">PDF & Invoice Manager</div>
-      </div>
-    </div>
+    <svg viewBox="0 0 32 32" className={cn("h-8 w-8", className)} aria-hidden>
+      <rect width="32" height="32" rx="8" fill="#2f45c5" />
+      <path d="M10 7h8.5L23 11.5V25H10z" fill="#fff" />
+      <path d="M18.5 7v4.5H23" fill="#c9d0f5" />
+      <rect x="8.5" y="16" width="16" height="4" rx="1.2" fill="#f5d84a" transform="rotate(-6 16.5 18)" />
+      <path d="M13 22.5h7" stroke="#18203a" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function Brand({ compact }: { compact?: boolean }) {
+  return (
+    <Link href="/" className="flex items-center gap-2.5" aria-label="DocuFlow home">
+      <BrandMark />
+      {!compact && (
+        <div className="leading-tight">
+          <div className="text-[15px] font-bold tracking-[-0.01em] text-sidebar-active">DocuFlow</div>
+          <div className="text-[11px] text-sidebar-muted">PDF & invoice desk</div>
+        </div>
+      )}
+    </Link>
   );
 }

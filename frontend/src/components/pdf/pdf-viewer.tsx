@@ -250,9 +250,9 @@ export function PdfViewer({
   const pageHighlights = highlights.filter((h) => h.page === page);
 
   return (
-    <div ref={wrapperRef} className={cn("flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card", fullscreen && "rounded-none", className)}>
+    <div ref={wrapperRef} className={cn("flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-card", fullscreen && "rounded-none", className)}>
       <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1.5">
-        {title && <div className="mr-2 min-w-0 truncate px-1 text-sm font-medium">{title}</div>}
+        {title && <div className="mr-2 min-w-0 truncate px-1 text-sm font-medium max-sm:basis-full max-sm:pb-0.5">{title}</div>}
         <div className="flex items-center">
           <Button variant="ghost" size="icon-sm" onClick={() => setPage(page - 1)} disabled={page <= 0} aria-label="Previous page">
             <ChevronLeft />
@@ -266,13 +266,13 @@ export function PdfViewer({
         </div>
         <div className="mx-1 h-5 w-px bg-border" />
         <Tooltip content="Zoom out"><Button variant="ghost" size="icon-sm" onClick={() => zoomBy(1 / 1.2)} aria-label="Zoom out"><ZoomOut /></Button></Tooltip>
-        <span className="w-11 text-center text-xs tabular-nums text-muted-foreground">{Math.round(currentScale * 100)}%</span>
+        <span className="hidden w-11 text-center text-xs tabular-nums text-muted-foreground sm:inline">{Math.round(currentScale * 100)}%</span>
         <Tooltip content="Zoom in"><Button variant="ghost" size="icon-sm" onClick={() => zoomBy(1.2)} aria-label="Zoom in"><ZoomIn /></Button></Tooltip>
         <Tooltip content="Fit to width">
           <Button variant={zoom.mode === "fit-width" ? "secondary" : "ghost"} size="icon-sm" onClick={() => setZoom({ mode: "fit-width", scale: 1 })} aria-label="Fit to width"><MoveHorizontal /></Button>
         </Tooltip>
         <Tooltip content="Fit to page">
-          <Button variant={zoom.mode === "fit-page" ? "secondary" : "ghost"} size="icon-sm" onClick={() => setZoom({ mode: "fit-page", scale: 1 })} aria-label="Fit to page"><Expand /></Button>
+          <Button className="max-sm:hidden" variant={zoom.mode === "fit-page" ? "secondary" : "ghost"} size="icon-sm" onClick={() => setZoom({ mode: "fit-page", scale: 1 })} aria-label="Fit to page"><Expand /></Button>
         </Tooltip>
         {selectable && (
           <Tooltip content="Select an area on the page to replace its text">
@@ -295,7 +295,7 @@ export function PdfViewer({
           <button type="button" className="font-medium underline" onClick={() => setSelecting(false)}>Cancel</button>
         </div>
       )}
-      <div ref={scrollRef} className="relative flex-1 overflow-auto bg-muted/50" style={{ minHeight: fullscreen ? undefined : minHeight }}>
+      <div ref={scrollRef} className="relative flex-1 overflow-auto bg-[color-mix(in_oklab,var(--muted)_70%,var(--background))]" style={{ minHeight: fullscreen ? undefined : `min(${minHeight}px, 72dvh)` }}>
         {loading && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-muted/40">
             <Spinner className="h-6 w-6" />

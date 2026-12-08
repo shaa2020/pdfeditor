@@ -8,7 +8,8 @@ import { api, download, fileUrl, qs } from "@/lib/api";
 import { CATEGORY_LABELS, formatBytes, formatDate } from "@/lib/format";
 import type { Category, DocumentItem, PageResult } from "@/lib/types";
 import { useAuth } from "@/components/auth-provider";
-import { ConfirmDialog, EmptyState, ErrorBox, StatusBadge } from "@/components/common";
+import { ConfirmDialog, DocGlyph, EmptyState, ErrorBox, StatusBadge } from "@/components/common";
+import { cn } from "@/lib/utils";
 import { CompanySelect } from "@/components/company-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -104,6 +105,36 @@ export function DocumentTable({ filters, reloadKey, hideCompany }: { filters: Do
     }
   };
 
+  const rowActions = (d: DocumentItem) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label="Actions"><MoreHorizontal /></Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onClick={() => setPreview(d)}><Eye /> Preview</DropdownMenuItem>
+        {can("editor") && <DropdownMenuItem onClick={() => router.push(`/editor/${d.id}`)}><FilePen /> Edit</DropdownMenuItem>}
+        <DropdownMenuItem onClick={() => download(fileUrl(d.id, { download: true }), d.filename).catch((e) => toast.error(e.message))}><Download /> Download{d.is_edited ? " edited" : ""}</DropdownMenuItem>
+        {d.is_edited && <DropdownMenuItem onClick={() => download(fileUrl(d.id, { which: "original", download: true }), d.filename).catch((e) => toast.error(e.message))}><Download /> Download original</DropdownMenuItem>}
+        {can("editor") && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => setRename(d)}><Pencil /> Rename / category</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setMove(d)}><FolderInput /> Move to company</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem destructive onClick={() => setRemove(d)}><Trash2 /> Delete</DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const toggle = (id: string, v: boolean) => {
+    const next = new Set(selected);
+    if (v) next.add(id);
+    else next.delete(id);
+    setSelected(next);
+  };
+
   const startBulk = async () => {
     try {
       const job = await api.post<{ id: string }>("/jobs", { kind: "bulk", document_ids: [...selected], company_id: filters.company_id ?? null });
@@ -116,8 +147,8 @@ export function DocumentTable({ filters, reloadKey, hideCompany }: { filters: Do
   return (
     <div className="space-y-3">
       {selected.size > 0 && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-primary/5 px-3 py-2 text-sm">
-          <span className="font-medium">{selected.size} selected</span>
+        <div className="sticky top-16 z-10 flex flex-wrap items-center gap-2 rounded-xl border border-primary/25 bg-accent/95 px-3 py-2 text-sm backdrop-blur md:top-3">
+          <span className="font-semibold">{selected.size} selected</span>
           <div className="flex-1" />
           <Button size="sm" variant="outline" onClick={() => bulkDownload("current")}><Download /> Download ZIP</Button>
           <Button size="sm" variant="outline" onClick={() => bulkDownload("edited")}>Edited only</Button>
@@ -127,7 +158,37 @@ export function DocumentTable({ filters, reloadKey, hideCompany }: { filters: Do
         </div>
       )}
       {error && <ErrorBox message={error} onRetry={() => setTick((x) => x + 1)} />}
-      <div className="overflow-hidden rounded-xl border bg-card">
+      <ul className="grid gap-2 md:grid-cols-2 lg:hidden">
+        {loading && !data && Array.from({ length: 5 }).map((_, i) => <li key={i}><Skeleton className="h-[84px] rounded-2xl" /></li>)}
+        {items.map((d) => (
+          <li key={d.id} className={cn("flex items-start gap-3 rounded-2xl border bg-card p-3", selected.has(d.id) && "border-primary/40 bg-accent")}>
+            <Link href={`/documents/${d.id}`} className="flex min-w-0 flex-1 items-start gap-3">
+              <DocGlyph edited={d.is_edited} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-semibold">{d.filename}</div>
+                <div className="truncate text-[13px] text-muted-foreground">
+                  {hideCompany ? CATEGORY_LABELS[d.category] : d.company?.name ?? "Unassigned"}
+                  {d.invoice_number ? `, ${d.invoice_number}` : ""}
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <StatusBadge status={d.status} />
+                  {d.is_edited && <Badge variant="highlight">Edited</Badge>}
+                  {d.is_scanned && <Badge variant="warning"><ScanLine /> {d.ocr_done ? "OCR" : "Scanned"}</Badge>}
+                  <span className="text-xs text-muted-foreground">{formatDate(d.invoice_date ?? d.created_at)}</span>
+                </div>
+              </div>
+            </Link>
+            <div className="flex flex-col items-center gap-2">
+              {rowActions(d)}
+              <Checkbox className="h-5 w-5" checked={selected.has(d.id)} onCheckedChange={(v) => toggle(d.id, !!v)} aria-label={`Select ${d.filename}`} />
+            </div>
+          </li>
+        ))}
+        {!loading && items.length === 0 && (
+          <EmptyState icon={FileStack} title="No documents found" description="Upload PDFs, or clear some filters to see more." className="md:col-span-2" />
+        )}
+      </ul>
+      <div className="hidden overflow-hidden rounded-2xl border bg-card lg:block">
         <Table>
           <THead>
             <TR className="hover:bg-transparent">
@@ -165,21 +226,21 @@ export function DocumentTable({ filters, reloadKey, hideCompany }: { filters: Do
                 <TD>
                   <Checkbox
                     checked={selected.has(d.id)}
-                    onCheckedChange={(v) => {
-                      const next = new Set(selected);
-                      if (v) next.add(d.id);
-                      else next.delete(d.id);
-                      setSelected(next);
-                    }}
+                    onCheckedChange={(v) => toggle(d.id, !!v)}
                     aria-label={`Select ${d.filename}`}
                   />
                 </TD>
-                <TD className="max-w-72">
+                <TD className="max-w-80">
+                  <div className="flex items-center gap-3">
+                  <DocGlyph edited={d.is_edited} className="h-9 w-7 pt-1.5" />
+                  <div className="min-w-0">
                   <Link href={`/documents/${d.id}`} className="block truncate font-medium hover:text-primary">{d.filename}</Link>
-                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <div className="flex items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
                     {d.page_count} page{d.page_count === 1 ? "" : "s"}
-                    {d.is_edited && <Badge variant="success" className="py-0">Edited</Badge>}
+                    {d.is_edited && <Badge variant="highlight" className="py-0">Edited</Badge>}
                     {d.is_scanned && <Badge variant="warning" className="py-0"><ScanLine /> {d.ocr_done ? "OCR" : "Scanned"}</Badge>}
+                  </div>
+                  </div>
                   </div>
                 </TD>
                 {!hideCompany && <TD className="max-w-48 truncate">{d.company ? <Link className="hover:text-primary" href={`/companies/${d.company.id}`}>{d.company.name}</Link> : <span className="text-muted-foreground">Unassigned</span>}</TD>}
@@ -189,39 +250,20 @@ export function DocumentTable({ filters, reloadKey, hideCompany }: { filters: Do
                 <TD className="whitespace-nowrap">{formatDate(d.created_at)}</TD>
                 <TD className="whitespace-nowrap">{formatDate(d.last_edited_at)}</TD>
                 <TD><StatusBadge status={d.status} /></TD>
-                <TD className="whitespace-nowrap text-right tabular-nums">{formatBytes(d.file_size)}</TD>
+                <TD className="whitespace-nowrap text-right">{formatBytes(d.file_size)}</TD>
                 <TD>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon-sm" aria-label="Actions"><MoreHorizontal /></Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem onClick={() => setPreview(d)}><Eye /> Preview</DropdownMenuItem>
-                      {can("editor") && <DropdownMenuItem onClick={() => router.push(`/editor/${d.id}`)}><FilePen /> Edit</DropdownMenuItem>}
-                      <DropdownMenuItem onClick={() => download(fileUrl(d.id, { download: true }), d.filename).catch((e) => toast.error(e.message))}><Download /> Download{d.is_edited ? " edited" : ""}</DropdownMenuItem>
-                      {d.is_edited && <DropdownMenuItem onClick={() => download(fileUrl(d.id, { which: "original", download: true }), d.filename).catch((e) => toast.error(e.message))}><Download /> Download original</DropdownMenuItem>}
-                      {can("editor") && (
-                        <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem onClick={() => setRename(d)}><Pencil /> Rename / category</DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => setMove(d)}><FolderInput /> Move to company</DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem destructive onClick={() => setRemove(d)}><Trash2 /> Delete</DropdownMenuItem>
-                        </>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                  {rowActions(d)}
                 </TD>
               </TR>
             ))}
           </TBody>
         </Table>
         {!loading && items.length === 0 && (
-          <EmptyState icon={FileStack} title="No documents found" description="Upload PDFs or adjust your filters." className="m-4" />
+          <EmptyState icon={FileStack} title="No documents found" description="Upload PDFs, or clear some filters to see more." className="m-4" />
         )}
       </div>
       {data && data.total > pageSize && (
-        <div className="flex items-center justify-between text-sm text-muted-foreground">
+        <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
           <span>
             {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, data.total)} of {data.total}
           </span>

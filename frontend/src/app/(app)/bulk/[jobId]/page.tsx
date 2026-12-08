@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { api, download, fileUrl, qs } from "@/lib/api";
 import type { ChangeResult, DocumentItem, JobDetail, JobItem, PageResult, Rule, Template } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/auth-provider";
 import { ConfirmDialog, ErrorBox, JobStatusBadge, Notice, StatusBadge } from "@/components/common";
 import { CompanySelect } from "@/components/company-select";
@@ -146,7 +147,7 @@ export default function BulkJobPage() {
     <div className="mx-auto max-w-[1500px]">
       <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-end">
         <div className="min-w-0 flex-1">
-          <Link href="/bulk" className="mb-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> Bulk Editor</Link>
+          <Link href="/bulk" className="mb-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> Bulk editor</Link>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="truncate text-2xl font-semibold tracking-tight">{job.name}</h1>
             <JobStatusBadge status={job.status} />
@@ -213,7 +214,36 @@ export default function BulkJobPage() {
                     </>
                   )}
                 </div>
-                <div className="overflow-hidden rounded-lg border">
+                <ul className="space-y-2 md:hidden">
+                  {visible.map((i) => {
+                    const approved = i.changes.filter((c) => c.status === "approved").length;
+                    const pending = i.changes.filter((c) => c.status === "pending").length;
+                    return (
+                      <li key={i.id} className={cn("rounded-xl border p-3", checked.has(i.id) && "border-primary/40 bg-accent", !i.selected && "opacity-60")}>
+                        <div className="flex items-start gap-3">
+                          <Checkbox className="mt-0.5 h-5 w-5" checked={checked.has(i.id)} onCheckedChange={(v) => { const n = new Set(checked); if (v) n.add(i.id); else n.delete(i.id); setChecked(n); }} aria-label={`Check ${i.document.filename}`} />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-semibold">{i.document.filename}</div>
+                            <div className="truncate text-[13px] text-muted-foreground">{i.document.company?.name ?? "Unassigned"}, {i.document.page_count} p{i.document.is_scanned ? ", scanned" : ""}</div>
+                          </div>
+                          <Switch checked={i.selected} disabled={!editable} onCheckedChange={(v) => setSelected([i.id], v)} aria-label="Include in batch" />
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-8">
+                          <StatusBadge status={i.status} />
+                          {approved > 0 && <Badge variant="success">{approved} ok</Badge>}
+                          {pending > 0 && <Badge variant="warning">{pending} to review</Badge>}
+                          <div className="ml-auto flex gap-1">
+                            <Button size="sm" variant="outline" onClick={() => setReview(i)}><Eye /> Review</Button>
+                            {editable && <Button size="icon-sm" variant="outline" aria-label="Rules for this document" onClick={() => setOverrides(i)}><SlidersHorizontal /></Button>}
+                            {i.result_version_id && <Button size="icon-sm" variant="outline" aria-label="Download edited PDF" onClick={() => download(fileUrl(i.document_id, { versionId: i.result_version_id!, download: true }), i.document.filename).catch((e) => toast.error(e.message))}><Download /></Button>}
+                          </div>
+                        </div>
+                        {i.error && <div className="mt-1.5 pl-8 text-xs text-destructive">{i.error}</div>}
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="hidden overflow-hidden rounded-xl border md:block">
                   <Table>
                     <THead>
                       <TR className="hover:bg-transparent">
@@ -239,7 +269,7 @@ export default function BulkJobPage() {
                             <TD><Switch checked={i.selected} disabled={!editable} onCheckedChange={(v) => setSelected([i.id], v)} aria-label="Include in batch" /></TD>
                             <TD className="max-w-64">
                               <div className="truncate font-medium">{i.document.filename}</div>
-                              <div className="text-xs text-muted-foreground">{i.document.page_count} page(s){i.document.is_scanned ? " · scanned" : ""}{hasOverrides ? " · custom rules" : ""}</div>
+                              <div className="text-xs text-muted-foreground">{i.document.page_count} {i.document.page_count === 1 ? "page" : "pages"}{i.document.is_scanned ? ", scanned" : ""}{hasOverrides ? ", custom rules" : ""}</div>
                             </TD>
                             <TD className="max-w-40 truncate text-sm">{i.document.company?.name ?? <span className="text-muted-foreground">Unassigned</span>}</TD>
                             <TD className="whitespace-nowrap text-xs">

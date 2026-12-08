@@ -38,25 +38,25 @@ function CompaniesContent() {
     <div className="mx-auto max-w-7xl">
       <PageHeader
         title="Companies"
-        description="Each company has its own document library, organised by year and month."
+        description="Each company keeps its own document library, filed by year and month."
         actions={can("editor") && <Button onClick={() => setOpen(true)}><Plus /> Add company</Button>}
       />
-      <div className="mb-4 flex flex-col gap-2 sm:flex-row">
-        <div className="relative flex-1">
+      <div className="mb-4 grid grid-cols-3 gap-2 sm:flex">
+        <div className="relative col-span-3 flex-1">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input className="pl-9" placeholder="Search by name, KVK, VAT number or city…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <Input className="pl-9" type="search" placeholder="Search name, KVK, VAT or city" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
-        <NativeSelect className="sm:w-44" value={city} onChange={(e) => setCity(e.target.value)}>
+        <NativeSelect className="min-w-0 sm:w-44" value={city} onChange={(e) => setCity(e.target.value)}>
           <option value="">All cities</option>
           {cities.map((c) => <option key={c} value={c}>{c}</option>)}
         </NativeSelect>
-        <NativeSelect className="sm:w-44" value={docs} onChange={(e) => setDocs(e.target.value)}>
-          <option value="">All companies</option>
+        <NativeSelect className="min-w-0 sm:w-44" value={docs} onChange={(e) => setDocs(e.target.value)}>
+          <option value="">Any docs</option>
           <option value="true">With documents</option>
           <option value="false">Without documents</option>
         </NativeSelect>
-        <NativeSelect className="sm:w-44" value={sort} onChange={(e) => setSort(e.target.value)}>
-          <option value="name">Sort by name</option>
+        <NativeSelect className="min-w-0 sm:w-44" value={sort} onChange={(e) => setSort(e.target.value)}>
+          <option value="name">A–Z</option>
           <option value="documents">Most documents</option>
           <option value="created_at">Newest first</option>
         </NativeSelect>
@@ -74,7 +74,7 @@ function CompaniesContent() {
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {data?.map((c) => (
-            <Link key={c.id} href={`/companies/${c.id}`} className="group rounded-xl border bg-card p-4 shadow-xs transition hover:border-primary/40 hover:shadow-md">
+            <Link key={c.id} href={`/companies/${c.id}`} className="group rounded-2xl border bg-card p-4 transition hover:border-primary/40 sm:p-5">
               <div className="flex items-start gap-3">
                 <CompanyLogo company={c} size={44} />
                 <div className="min-w-0 flex-1">
@@ -83,10 +83,10 @@ function CompaniesContent() {
                   {c.city && <div className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"><MapPin className="h-3 w-3" />{c.city}{c.country ? `, ${c.country}` : ""}</div>}
                 </div>
               </div>
-              <div className="mt-4 grid grid-cols-3 gap-2 border-t pt-3 text-center">
+              <div className="mt-4 grid grid-cols-3 gap-2 border-t pt-3">
                 <div><div className="text-lg font-semibold tabular-nums">{c.document_count}</div><div className="text-[11px] text-muted-foreground">Documents</div></div>
                 <div><div className="text-lg font-semibold tabular-nums">{c.invoice_count}</div><div className="text-[11px] text-muted-foreground">Invoices</div></div>
-                <div><div className="text-lg font-semibold tabular-nums">{c.edited_count}</div><div className="text-[11px] text-muted-foreground">Edited</div></div>
+                <div><div className="text-lg font-semibold tabular-nums"><span className={c.edited_count ? "marker" : undefined}>{c.edited_count}</span></div><div className="text-[11px] text-muted-foreground">Edited</div></div>
               </div>
             </Link>
           ))}

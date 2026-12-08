@@ -137,7 +137,7 @@ export function UploadDropzone({
       >
         <UploadCloud className={cn("mb-2 text-primary", compact ? "h-6 w-6" : "h-8 w-8")} />
         <p className="text-sm font-medium">
-          {multiple ? "Drag & drop PDF files here, or click to select" : "Drag & drop a PDF here, or click to select"}
+          {multiple ? "Drop PDFs here, or choose files" : "Drop a PDF here, or choose a file"}
         </p>
         <p className="mt-1 text-xs text-muted-foreground">
           PDF only · max {maxMb} MB per file{multiple ? ` · up to ${maxFiles} files` : ""}

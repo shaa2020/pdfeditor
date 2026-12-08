@@ -1,7 +1,8 @@
 "use client";
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Search, Upload, X } from "lucide-react";
+import { Search, SlidersHorizontal, Upload, X } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { CATEGORY_LABELS, STATUS_META } from "@/lib/format";
 import { useAuth } from "@/components/auth-provider";
 import { PageHeader } from "@/components/common";
@@ -32,21 +33,29 @@ function DocumentsContent() {
   }, [q]);
 
   const set = (patch: Partial<DocumentFilters>) => setFilters((f) => ({ ...f, ...patch }));
-  const active = Object.entries(filters).some(([k, v]) => k !== "q" && v);
+  const activeCount = Object.entries(filters).filter(([k, v]) => k !== "q" && k !== "unassigned" && v).length;
+  const active = activeCount > 0;
+  const [showFilters, setShowFilters] = useState(false);
 
   return (
     <div className="mx-auto max-w-[1400px]">
       <PageHeader
-        title="All Documents"
-        description="Search, filter, preview and manage every PDF across all companies."
+        title="All documents"
+        description="Every PDF across all companies. Search, preview, download or edit."
         actions={can("editor") && <Button onClick={() => setUploadOpen(true)}><Upload /> Upload documents</Button>}
       />
       <div className="mb-4 space-y-2">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input className="pl-9" placeholder="Search by file name, company or invoice number…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input type="search" className="pl-9" placeholder="Search documents" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+          <Button variant="outline" className="md:hidden" onClick={() => setShowFilters((v) => !v)} aria-expanded={showFilters}>
+            <SlidersHorizontal /> Filters
+            {active && <span className="ml-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-[11px] font-semibold text-primary-foreground">{activeCount}</span>}
+          </Button>
         </div>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
+        <div className={cn("grid-cols-2 gap-2 lg:grid-cols-6", showFilters ? "grid" : "hidden md:grid", "md:grid-cols-3")}>
           <CompanySelect
             value={filters.company_id ?? null}
             onChange={(v) => set({ company_id: v, unassigned: false })}
@@ -67,7 +76,7 @@ function DocumentsContent() {
             <option value="true">Edited only</option>
             <option value="false">Not edited</option>
           </NativeSelect>
-          <Input type="date" value={filters.date_from ?? ""} onChange={(e) => set({ date_from: e.target.value || undefined })} aria-label="From date" title="Invoice date from" />
+          <Input className="col-span-1" type="date" value={filters.date_from ?? ""} onChange={(e) => set({ date_from: e.target.value || undefined })} aria-label="From date" title="Invoice date from" />
           <Input type="date" value={filters.date_to ?? ""} onChange={(e) => set({ date_to: e.target.value || undefined })} aria-label="To date" title="Invoice date to" />
         </div>
         {active && (

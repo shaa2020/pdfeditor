@@ -11,24 +11,24 @@ import { cn } from "@/lib/utils";
 
 export function PageHeader({ title, description, actions, children }: { title: string; description?: React.ReactNode; actions?: React.ReactNode; children?: React.ReactNode }) {
   return (
-    <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div className="mb-5 flex flex-col gap-4 sm:mb-7 sm:flex-row sm:items-end sm:justify-between">
       <div className="min-w-0">
         {children}
-        <h1 className="truncate text-2xl font-semibold tracking-tight">{title}</h1>
-        {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
+        <h1 className="text-[26px] font-bold leading-tight tracking-[-0.025em] break-words sm:text-[32px]">{title}</h1>
+        {description && <p className="mt-1.5 max-w-[62ch] text-[15px] leading-relaxed text-muted-foreground">{description}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 [&>*]:flex-1 sm:[&>*]:flex-none">{actions}</div>}
     </div>
   );
 }
 
 export function EmptyState({ icon: Icon, title, description, action, className }: { icon: LucideIcon; title: string; description?: string; action?: React.ReactNode; className?: string }) {
   return (
-    <div className={cn("flex flex-col items-center justify-center rounded-xl border border-dashed px-6 py-14 text-center", className)}>
-      <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-muted">
-        <Icon className="h-5 w-5 text-muted-foreground" />
+    <div className={cn("flex flex-col items-center justify-center rounded-2xl border border-dashed bg-card/50 px-6 py-12 text-center sm:py-14", className)}>
+      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent text-primary">
+        <Icon className="h-5 w-5" />
       </div>
-      <h3 className="text-sm font-semibold">{title}</h3>
+      <h3 className="text-[15px] font-semibold">{title}</h3>
       {description && <p className="mt-1 max-w-sm text-sm text-muted-foreground">{description}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
@@ -167,5 +167,20 @@ export function StatCard({ label, value, icon: Icon, hint, tone = "primary" }: {
       <div className="mt-2 text-2xl font-semibold tabular-nums">{value}</div>
       {hint && <div className="mt-0.5 text-xs text-muted-foreground">{hint}</div>}
     </div>
+  );
+}
+
+/** A small page glyph for document rows. Edited documents carry the highlighter stroke. */
+export function DocGlyph({ edited, className }: { edited?: boolean; className?: string }) {
+  return (
+    <span className={cn("relative flex h-10 w-8 shrink-0 items-start justify-center rounded-[5px] border bg-card pt-2 shadow-[0_1px_0_var(--border)]", className)} aria-hidden>
+      <span className="absolute right-0 top-0 h-2.5 w-2.5 rounded-bl-[4px] border-b border-l bg-muted" />
+      <span className="flex w-4 flex-col gap-[3px]">
+        <span className="h-[2px] w-3 rounded bg-foreground/25" />
+        <span className={cn("h-[3px] w-4 rounded-[1px]", edited ? "bg-highlight" : "bg-foreground/15")} />
+        <span className="h-[2px] w-4 rounded bg-foreground/15" />
+        <span className="h-[2px] w-2.5 rounded bg-foreground/15" />
+      </span>
+    </span>
   );
 }

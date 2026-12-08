@@ -8,6 +8,7 @@ import { api, download, fileUrl } from "@/lib/api";
 import { isStaleAnalysis } from "@/lib/format";
 import { driveOcr } from "@/lib/ocr";
 import type { Change, ChangeResult, DetectedField, DocumentDetail, JobDetail, JobItem, TextLine } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/auth-provider";
 import { ErrorBox, Notice, StatusBadge, ValidationList } from "@/components/common";
 import { ChangeDetail, ChangeList, DecisionBar } from "@/components/editor/change-panels";
@@ -41,10 +42,10 @@ export default function SingleEditorPage() {
   const [ocr, setOcr] = useState<{ done: number; total: number } | null>(null);
   const ocrBusy = ocr !== null;
   const detailRef = useRef<HTMLDivElement>(null);
-  // Below the xl breakpoint the panels are stacked: bring the editor panel into
+  // Below the lg breakpoint the panels are stacked: bring the editor panel into
   // view when a field, line or area is picked, so it's obvious what to do next.
   useEffect(() => {
-    if (!selection || window.matchMedia("(min-width: 1280px)").matches) return;
+    if (!selection || window.matchMedia("(min-width: 1024px)").matches) return;
     detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [selection]);
   const [view, setView] = useState<ViewMode>("original");
@@ -221,25 +222,25 @@ export default function SingleEditorPage() {
   return (
     <div className="mx-auto max-w-[1600px]">
       {/* header */}
-      <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center">
+      <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-end">
         <div className="min-w-0 flex-1">
           <Link href={`/documents/${doc.id}`} className="mb-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> Document details</Link>
-          <h1 className="truncate text-xl font-semibold tracking-tight">{doc.filename}</h1>
-          <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            {doc.company?.name ?? "Unassigned"} · {doc.page_count} page(s) <StatusBadge status={doc.status} />
+          <h1 className="truncate text-[22px] font-bold tracking-[-0.02em] sm:text-[26px]">{doc.filename}</h1>
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+            {doc.company?.name ?? "Unassigned"}, {doc.page_count} {doc.page_count === 1 ? "page" : "pages"} <StatusBadge status={doc.status} />
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border bg-card p-0.5">
-            {([["original", "Original", Eye], ["preview", "Edited preview", FileSearch], ["compare", "Side by side", Columns2]] as const).map(([v, label, Icon]) => (
-              <Button key={v} size="sm" variant={view === v ? "secondary" : "ghost"} className="h-7" onClick={() => setView(v)} disabled={v !== "original" && !changes.length && !completed}>
-                <Icon /> <span className="hidden sm:inline">{label}</span>
+        <div className="sticky top-14 z-10 -mx-4 flex items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur md:static md:mx-0 md:border-0 md:bg-transparent md:p-0">
+          <div className="grid flex-1 grid-cols-3 rounded-xl border bg-card p-1 md:inline-flex md:flex-none" role="tablist" aria-label="View">
+            {([["original", "Original", "Original", Eye], ["preview", "Edited preview", "Preview", FileSearch], ["compare", "Side by side", "Compare", Columns2]] as const).map(([v, label, short, Icon]) => (
+              <Button key={v} role="tab" aria-selected={view === v} size="sm" variant="ghost" className={cn("h-8 gap-1.5 px-2 md:h-7 md:px-3", view === v && "bg-accent text-accent-foreground")} onClick={() => setView(v)} disabled={v !== "original" && !changes.length && !completed}>
+                <Icon /> <span className="lg:hidden">{short}</span><span className="hidden lg:inline">{label}</span>
               </Button>
             ))}
           </div>
           {!completed && (
             <Button onClick={save} loading={saving} disabled={!approved || pending > 0} title={pending ? "Approve or reject all pending changes first" : undefined}>
-              <Save /> Save edited PDF
+              <Save /> <span className="hidden sm:inline">Save edited PDF</span><span className="sm:hidden">Save</span>
             </Button>
           )}
         </div>
@@ -264,7 +265,7 @@ export default function SingleEditorPage() {
             <CheckCircle2 className="h-6 w-6 text-success" />
             <div className="flex-1">
               <div className="font-medium">Saved as version {resultVersion?.version_number}. The original PDF is unchanged.</div>
-              {item.status === "requires_review" && <div className="text-sm text-amber-700 dark:text-amber-300">Some changes were flagged during processing — please review the result.</div>}
+              {item.status === "requires_review" && <div className="text-sm text-amber-700 dark:text-amber-300">Some changes were flagged while saving. Check the result.</div>}
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" onClick={() => download(fileUrl(doc.id, { versionId: item.result_version_id!, download: true }), doc.filename).catch((e) => toast.error(e.message))}><Download /> Download edited PDF</Button>
@@ -276,16 +277,16 @@ export default function SingleEditorPage() {
         </Card>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)_340px]">
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[300px_minmax(0,1fr)_340px]">
         {/* left panel */}
-        <Card className="order-2 flex max-h-[calc(100vh-180px)] flex-col overflow-hidden xl:order-1">
+        <Card className="order-3 flex max-h-[70dvh] flex-col overflow-hidden lg:order-2 lg:max-h-[calc(100dvh-170px)] xl:order-1">
           <Tabs defaultValue="fields" className="flex min-h-0 flex-1 flex-col">
-            <TabsList className="m-2 grid grid-cols-4">
-              <TabsTrigger value="fields" title="Detected fields"><ListChecks /></TabsTrigger>
-              <TabsTrigger value="text" title="All text"><Type /></TabsTrigger>
-              <TabsTrigger value="replace" title="Search and replace"><Replace /></TabsTrigger>
-              <TabsTrigger value="changes" title="Changes">
-                <span className="text-xs">{changes.length}</span>
+            <TabsList className="m-2 grid h-auto grid-cols-4 overflow-visible">
+              <TabsTrigger value="fields" title="Detected fields" className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]"><ListChecks className="!size-4" /> Fields</TabsTrigger>
+              <TabsTrigger value="text" title="All text" className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]"><Type className="!size-4" /> Text</TabsTrigger>
+              <TabsTrigger value="replace" title="Search and replace" className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]"><Replace className="!size-4" /> Replace</TabsTrigger>
+              <TabsTrigger value="changes" title="Changes" className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]">
+                <span className={cn("flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums", changes.length ? "bg-highlight text-highlight-foreground" : "bg-foreground/10")}>{changes.length}</span> Changes
               </TabsTrigger>
             </TabsList>
             <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
@@ -306,7 +307,7 @@ export default function SingleEditorPage() {
         </Card>
 
         {/* viewer */}
-        <div className="order-1 min-w-0 space-y-2 xl:order-2">
+        <div className="order-1 min-w-0 space-y-2 lg:row-span-2 xl:order-2 xl:row-span-1">
           {changes.length > 0 && !completed && (
             <Card className="px-3 py-2">
               <DecisionBar
@@ -355,7 +356,7 @@ export default function SingleEditorPage() {
         </div>
 
         {/* right panel */}
-        <Card ref={detailRef} className="order-3 scroll-mt-20 p-4 xl:max-h-[calc(100vh-180px)] xl:overflow-y-auto">
+        <Card ref={detailRef} className="order-2 scroll-mt-32 p-4 lg:order-3 lg:max-h-[calc(100dvh-170px)] lg:overflow-y-auto md:scroll-mt-6">
           {!item ? (
             <Spinner />
           ) : selection?.kind === "change" && activeChange ? (
@@ -366,7 +367,7 @@ export default function SingleEditorPage() {
               existing={changes.find((c) => (c as Change & { field_id?: string }).field_id === selection.field.id)}
               disabled={completed}
               onSubmit={async (value) => {
-                const it = await run(() => ia!.addField(selection.field.id, value), "Change added — review it before saving");
+                const it = await run(() => ia!.addField(selection.field.id, value), "Change added. Review it before saving");
                 const created = it?.changes.find((c) => (c as Change & { field_id?: string }).field_id === selection.field.id);
                 if (created) setSelection({ kind: "change", id: created.id });
               }}
@@ -378,7 +379,7 @@ export default function SingleEditorPage() {
               scanned={doc.is_scanned}
               onSubmit={async (value, mode) => {
                 const before = new Set(changes.map((c) => c.id));
-                const it = await run(() => ia!.addRegion(selection.page, selection.rect, value, mode), "Change added — review it before saving");
+                const it = await run(() => ia!.addRegion(selection.page, selection.rect, value, mode), "Change added. Review it before saving");
                 const created = it?.changes.find((c) => !before.has(c.id));
                 if (created) setSelection({ kind: "change", id: created.id });
               }}

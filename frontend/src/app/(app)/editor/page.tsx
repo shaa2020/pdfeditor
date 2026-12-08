@@ -28,7 +28,7 @@ export default function EditorStartPage() {
 
   return (
     <div className="mx-auto max-w-6xl">
-      <PageHeader title="Single PDF Editor" description="Upload a PDF or pick an existing document to edit it independently." />
+      <PageHeader title="Edit one PDF" description="Upload a PDF or pick an existing document to edit it independently." />
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>

@@ -62,7 +62,8 @@ export default function DocumentDetailPage() {
         description={
           <span className="flex flex-wrap items-center gap-2">
             {doc.company ? <Link className="hover:text-foreground" href={`/companies/${doc.company.id}`}>{doc.company.name}</Link> : "Unassigned"}
-            <span>·</span> {CATEGORY_LABELS[doc.category]} <span>·</span> {doc.page_count} page(s) <span>·</span> {formatBytes(doc.file_size)}
+            <span aria-hidden className="h-1 w-1 rounded-full bg-border" /> {CATEGORY_LABELS[doc.category]}
+            <span aria-hidden className="h-1 w-1 rounded-full bg-border" /> {doc.page_count} {doc.page_count === 1 ? "page" : "pages"}, {formatBytes(doc.file_size)}
             <StatusBadge status={doc.status} />
           </span>
         }
@@ -75,7 +76,7 @@ export default function DocumentDetailPage() {
                 <ScanLine /> {ocrBusy ? (ocr!.total ? `OCR page ${Math.min(ocr!.done + 1, ocr!.total)} of ${ocr!.total}…` : "Running OCR…") : isStaleAnalysis(doc) ? "Retry OCR" : "Run OCR"}
               </Button>
             )}
-            {can("editor") && <Button asChild><Link href={`/editor/${doc.id}`}><FilePen /> Edit document</Link></Button>}
+            {can("editor") && <Button asChild className="order-first max-sm:basis-full sm:order-none"><Link href={`/editor/${doc.id}`}><FilePen /> Edit document</Link></Button>}
           </>
         }
       >
@@ -94,16 +95,16 @@ export default function DocumentDetailPage() {
       )}
       {doc.ocr_summary && (
         <Notice variant={doc.ocr_summary.quality === "good" ? "info" : "warning"} className="mb-4">
-          Text was recognised with OCR (average confidence {doc.ocr_summary.average_confidence}%, {doc.ocr_summary.low_confidence_words} low-confidence words). OCR can make mistakes — verify values before editing.
+          Text was recognised with OCR (average confidence {doc.ocr_summary.average_confidence}%, {doc.ocr_summary.low_confidence_words} low-confidence words). OCR can make mistakes, so check values before editing.
         </Notice>
       )}
 
       <Tabs defaultValue="preview">
-        <TabsList className="flex-wrap">
+        <TabsList className="w-full sm:w-auto">
           <TabsTrigger value="preview"><Eye /> Preview</TabsTrigger>
           {doc.versions.length > 1 && <TabsTrigger value="compare"><Columns2 /> Compare</TabsTrigger>}
-          <TabsTrigger value="fields"><ListChecks /> Fields & validation</TabsTrigger>
-          <TabsTrigger value="versions"><History /> Versions ({doc.versions.length})</TabsTrigger>
+          <TabsTrigger value="fields"><ListChecks /> Fields<span className="hidden sm:inline">&nbsp;& checks</span></TabsTrigger>
+          <TabsTrigger value="versions"><History /> Versions <span className="rounded bg-foreground/10 px-1 text-[11px] tabular-nums">{doc.versions.length}</span></TabsTrigger>
           <TabsTrigger value="activity"><ShieldCheck /> Activity</TabsTrigger>
         </TabsList>
 
@@ -159,8 +160,8 @@ export default function DocumentDetailPage() {
                         {v.id === doc.current_version_id && <Badge variant="outline">Current</Badge>}
                       </div>
                       <div className="text-xs text-muted-foreground">
-                        {formatDate(v.created_at, true)} · {v.created_by_name ?? "System"} · {formatBytes(v.file_size)}
-                        {v.note ? ` · ${v.note}` : ""}
+                        {formatDate(v.created_at, true)}, {v.created_by_name ?? "System"}, {formatBytes(v.file_size)}
+                        {v.note ? `. ${v.note}` : ""}
                       </div>
                       {v.changes && v.changes.length > 0 && v.kind === "edited" && (
                         <ul className="mt-2 space-y-1 text-xs">
@@ -175,7 +176,7 @@ export default function DocumentDetailPage() {
                         </ul>
                       )}
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex gap-2 [&>*]:flex-1 sm:[&>*]:flex-none">
                       <Button size="sm" variant="outline" onClick={() => download(fileUrl(doc.id, { versionId: v.id, download: true }), doc.filename).catch((e) => toast.error(e.message))}><Download /> Download</Button>
                       {can("editor") && v.id !== doc.current_version_id && (
                         <Button size="sm" variant="outline" onClick={() => setRestore(v)}><RotateCcw /> Restore</Button>
@@ -229,13 +230,13 @@ function VersionCompare({ doc }: { doc: DocumentDetail }) {
   const beforeHighlights: Highlight[] = (vb?.changes ?? []).map((c) => ({ id: c.id, page: c.page, rect: c.rect, tone: "pending" as const, label: c.original_text }));
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
+      <div className="grid grid-cols-[auto_1fr] items-center gap-2 text-sm sm:flex sm:flex-wrap">
         <span>Compare</span>
-        <NativeSelect className="w-56" value={a} onChange={(e) => setA(e.target.value)}>
+        <NativeSelect className="sm:w-56" value={a} onChange={(e) => setA(e.target.value)}>
           {doc.versions.map((v) => <option key={v.id} value={v.id}>Version {v.version_number} ({v.kind})</option>)}
         </NativeSelect>
         <span>with</span>
-        <NativeSelect className="w-56" value={b} onChange={(e) => setB(e.target.value)}>
+        <NativeSelect className="sm:w-56" value={b} onChange={(e) => setB(e.target.value)}>
           {doc.versions.map((v) => <option key={v.id} value={v.id}>Version {v.version_number} ({v.kind})</option>)}
         </NativeSelect>
       </div>
@@ -279,7 +280,7 @@ function DocumentActivity({ documentId }: { documentId: string }) {
             <li key={a.id} className="flex items-start justify-between gap-3 p-3 text-sm">
               <div>
                 <div>{a.summary}</div>
-                <div className="text-xs text-muted-foreground">{a.user_name} · {a.action}</div>
+                <div className="text-xs text-muted-foreground">{a.user_name}, {a.action}</div>
               </div>
               <span className="whitespace-nowrap text-xs text-muted-foreground" title={formatDate(a.created_at, true)}>{timeAgo(a.created_at)}</span>
             </li>
