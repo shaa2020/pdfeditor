@@ -387,3 +387,36 @@ def test_steps_backend_ocr_and_bulk(client, monkeypatch):
                 break
         assert p["finished"] and p["document"]["ocr_done"]
         assert client.get(f"/api/documents/{doc_id}").json()["field_summary"]["invoice_number"] == "INV-2026-071"
+
+
+def test_direct_upload_via_storage(client, monkeypatch):
+    """Large files go browser -> storage with a signed URL, then /upload-complete ingests them."""
+    from app.core.config import get_settings
+    from app.services.storage import LocalStorage, get_storage
+
+    assert client.get("/api/documents/upload-options").json()["direct"] is False
+    assert client.post("/api/documents/upload-url", json={"filename": "a.pdf", "size": 10}).status_code == 501
+    monkeypatch.setattr(LocalStorage, "create_upload_url", lambda self, key: f"https://storage.test/{key}", raising=False)
+    monkeypatch.setattr(get_settings(), "max_upload_mb", 1)  # direct uploads are not bound by this limit
+    opts = client.get("/api/documents/upload-options").json()
+    assert opts["direct"] is True and opts["max_mb"] == get_settings().max_direct_upload_mb
+    assert client.post("/api/documents/upload-url", json={"filename": "a.txt", "size": 10}).status_code == 400
+    assert client.post("/api/documents/upload-url", json={"filename": "a.pdf", "size": 10**10}).status_code == 400
+
+    data = make_invoice(invoice_number="INV-2026-801")
+    data += b"\n%" + b"0" * (1024 * 1024 + 10) + b"\n"  # pad past the 1 MB multipart limit
+    up = client.post("/api/documents/upload-url", json={"filename": "big.pdf", "size": len(data)}).json()
+    assert up["url"].endswith(up["key"]) and up["key"].startswith("incoming/")
+    get_storage().save(up["key"], data)  # what the browser's PUT does
+    company = make_company(client, "Direct Upload B.V.")
+    res = client.post("/api/documents/upload-complete",
+                      json={"key": up["key"], "filename": "big.pdf", "company_id": company["id"]}).json()
+    assert res["ok"], res
+    assert res["document"]["company_id"] == company["id"]
+    assert not get_storage().exists(up["key"])  # staged copy removed
+    assert client.get(f"/api/documents/{res['document']['id']}").json()["field_summary"]["invoice_number"] == "INV-2026-801"
+    # someone else's staged key is refused; a missing file gives a clear error
+    assert client.post("/api/documents/upload-complete",
+                       json={"key": "incoming/other-user/x.pdf", "filename": "x.pdf"}).status_code == 403
+    assert client.post("/api/documents/upload-complete",
+                       json={"key": up["key"], "filename": "big.pdf"}).status_code == 404

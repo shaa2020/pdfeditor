@@ -72,6 +72,7 @@ class Settings(BaseSettings):
 
     # Upload limits
     max_upload_mb: int = 25
+    max_direct_upload_mb: int = 50  # browser -> object storage uploads (Supabase)
     max_batch_files: int = 100
     max_pages_per_document: int = 500
     reject_pdf_javascript: bool = True

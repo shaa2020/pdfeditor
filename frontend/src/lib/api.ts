@@ -89,6 +89,35 @@ export function uploadWithProgress<T>(
   });
 }
 
+/** PUT a file to an absolute (signed storage) URL with progress; no cookies are sent. */
+export function putFileWithProgress(url: string, file: File, onProgress: (fraction: number) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    xhr.setRequestHeader("Content-Type", "application/pdf");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(e.loaded / e.total);
+    };
+    xhr.onload = () =>
+      xhr.status >= 200 && xhr.status < 300
+        ? resolve()
+        : reject(new ApiError(xhr.status, xhr.status === 413 ? "The file is too large for storage." : `Upload to storage failed (${xhr.status})`));
+    xhr.onerror = () => reject(new ApiError(0, "Network error during upload."));
+    xhr.send(file);
+  });
+}
+
+export interface UploadOptions { direct: boolean; max_mb: number; max_files: number }
+let uploadOptions: Promise<UploadOptions> | null = null;
+/** How this server accepts uploads (cached; retried on the next call if it fails). */
+export function getUploadOptions(): Promise<UploadOptions> {
+  uploadOptions ??= api.get<UploadOptions>("/documents/upload-options").catch((e) => {
+    uploadOptions = null;
+    throw e;
+  });
+  return uploadOptions;
+}
+
 /** Trigger a browser download from an authenticated endpoint. */
 export async function download(path: string, fallbackName: string, init?: RequestInit & { json?: unknown }) {
   const { json, ...rest } = init ?? {};

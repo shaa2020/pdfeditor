@@ -1,9 +1,9 @@
 "use client";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, FileUp, Loader2, UploadCloud, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { driveOcr } from "@/lib/ocr";
-import { uploadWithProgress } from "@/lib/api";
+import { api, getUploadOptions, putFileWithProgress, uploadWithProgress, type UploadOptions } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import type { UploadResult } from "@/lib/types";
 import { Progress } from "@/components/ui/misc";
@@ -24,7 +24,7 @@ export function UploadDropzone({
   category = "auto",
   multiple = true,
   maxFiles = 100,
-  maxMb = 25,
+  maxMb: maxMbProp,
   onUploaded,
   compact,
 }: {
@@ -40,6 +40,11 @@ export function UploadDropzone({
   const [entries, setEntries] = useState<UploadEntry[]>([]);
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [options, setOptions] = useState<UploadOptions | null>(null);
+  useEffect(() => {
+    getUploadOptions().then(setOptions).catch(() => undefined);
+  }, []);
+  const maxMb = maxMbProp ?? options?.max_mb ?? 25;
 
   const update = (key: string, patch: Partial<UploadEntry>) =>
     setEntries((prev) => prev.map((e) => (e.key === key ? { ...e, ...patch } : e)));
@@ -56,19 +61,33 @@ export function UploadDropzone({
       });
       setEntries((prev) => [...accepted, ...rejected, ...prev].slice(0, 300));
       const results: UploadResult[] = [];
+      const opts = await getUploadOptions().catch(() => null);
+      // Direct: browser -> storage via a signed URL, so big scans are not cut off by the API's body limit.
+      const uploadOne = async (entry: UploadEntry): Promise<UploadResult> => {
+        const onProgress = (p: number) => update(entry.key, { progress: p * 100 });
+        if (opts?.direct) {
+          const { key, url } = await api.post<{ key: string; url: string }>("/documents/upload-url", { filename: entry.file.name, size: entry.file.size });
+          await putFileWithProgress(url, entry.file, (p) => onProgress(p * 0.9));
+          return api.post<UploadResult>("/documents/upload-complete", {
+            key, filename: entry.file.name, category, company_id: companyId || null, job_id: jobId || null,
+          });
+        }
+        const form = new FormData();
+        form.append("files", entry.file);
+        form.append("category", category);
+        if (companyId) form.append("company_id", companyId);
+        if (jobId) form.append("job_id", jobId);
+        const [res] = await uploadWithProgress<UploadResult[]>("/documents/upload", form, onProgress);
+        return res;
+      };
       // upload a few files in parallel for speed, while reporting per-file progress
       const queue = [...accepted];
       const worker = async () => {
         while (queue.length) {
           const entry = queue.shift()!;
           update(entry.key, { state: "uploading" });
-          const form = new FormData();
-          form.append("files", entry.file);
-          form.append("category", category);
-          if (companyId) form.append("company_id", companyId);
-          if (jobId) form.append("job_id", jobId);
           try {
-            const [res] = await uploadWithProgress<UploadResult[]>("/documents/upload", form, (p) => update(entry.key, { progress: p * 100 }));
+            const res = await uploadOne(entry);
             results.push(res);
             update(entry.key, res.ok ? { state: "done", progress: 100, result: res } : { state: "error", error: res.error ?? "Rejected" });
           } catch (e) {

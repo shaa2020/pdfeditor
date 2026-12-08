@@ -1,6 +1,7 @@
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
@@ -77,37 +78,131 @@ async def upload(
         name = doc_service.sanitize_filename(f.filename or "document.pdf")
         try:
             data = await f.read(settings.max_upload_bytes + 1)
-            analysis = doc_service.validate_upload(f.filename or "", data, f.content_type)
-            import hashlib
-
-            digest = hashlib.sha256(data).hexdigest()
-            dup_q = select(Document.id).where(Document.sha256 == digest)
-            dup_q = dup_q.where(Document.company_id == company.id) if company else dup_q.where(
-                Document.company_id.is_(None))
-            duplicate = db.scalar(dup_q.limit(1))
-            doc = doc_service.ingest_document(db, user=user, filename=name, data=data, company=company,
-                                              category=category, analysis=analysis)
-            if job:
-                pos = (db.scalar(select(func.max(EditingJobItem.position)).where(EditingJobItem.job_id == job.id))
-                       or 0) + 1
-                db.add(EditingJobItem(job_id=job.id, document_id=doc.id, position=pos,
-                                      base_version_id=doc.current_version_id, status="ready", changes=[]))
-            audit(db, user, "document.uploaded", "document", doc.id, company_id=doc.company_id,
-                  summary=f"Uploaded {doc.filename}" + (f" to {company.name}" if company else ""), request=request)
-            if doc.needs_ocr and ocr_service.ocr_available():
-                doc.status = "analysing"  # OCR queued (background worker or browser-driven steps)
-            db.commit()
-            if doc.needs_ocr and ocr_service.ocr_available():
-                dispatch("run_ocr", str(doc.id), str(user.id))
-            results.append(UploadResult(filename=name, ok=True, document=DocumentOut.model_validate(doc),
-                                        duplicate_of=duplicate))
-        except doc_service.UploadRejected as exc:
-            db.rollback()
-            results.append(UploadResult(filename=name, ok=False, error=str(exc)))
-        except Exception as exc:  # keep processing remaining files
-            db.rollback()
+        except Exception as exc:
             results.append(UploadResult(filename=name, ok=False, error=f"Upload failed: {exc}"))
+            continue
+        results.append(_ingest_upload(db, request, user, f.filename or "", data, f.content_type,
+                                      company, job, category, settings.max_upload_bytes))
     return results
+
+
+def _ingest_upload(db: Session, request: Request, user: User, filename: str, data: bytes, content_type: str | None,
+                   company: Company | None, job, category: str, max_bytes: int) -> UploadResult:
+    """Validate, store and analyse one uploaded PDF; never raises (errors become a failed result)."""
+    import hashlib
+
+    name = doc_service.sanitize_filename(filename or "document.pdf")
+    try:
+        analysis = doc_service.validate_upload(filename, data, content_type, max_bytes=max_bytes)
+        digest = hashlib.sha256(data).hexdigest()
+        dup_q = select(Document.id).where(Document.sha256 == digest)
+        dup_q = dup_q.where(Document.company_id == company.id) if company else dup_q.where(
+            Document.company_id.is_(None))
+        duplicate = db.scalar(dup_q.limit(1))
+        doc = doc_service.ingest_document(db, user=user, filename=name, data=data, company=company,
+                                          category=category, analysis=analysis)
+        if job:
+            pos = (db.scalar(select(func.max(EditingJobItem.position)).where(EditingJobItem.job_id == job.id))
+                   or 0) + 1
+            db.add(EditingJobItem(job_id=job.id, document_id=doc.id, position=pos,
+                                  base_version_id=doc.current_version_id, status="ready", changes=[]))
+        audit(db, user, "document.uploaded", "document", doc.id, company_id=doc.company_id,
+              summary=f"Uploaded {doc.filename}" + (f" to {company.name}" if company else ""), request=request)
+        if doc.needs_ocr and ocr_service.ocr_available():
+            doc.status = "analysing"  # OCR queued (background worker or browser-driven steps)
+        db.commit()
+        if doc.needs_ocr and ocr_service.ocr_available():
+            dispatch("run_ocr", str(doc.id), str(user.id))
+        return UploadResult(filename=name, ok=True, document=DocumentOut.model_validate(doc), duplicate_of=duplicate)
+    except doc_service.UploadRejected as exc:
+        db.rollback()
+        return UploadResult(filename=name, ok=False, error=str(exc))
+    except Exception as exc:  # keep processing remaining files
+        db.rollback()
+        return UploadResult(filename=name, ok=False, error=f"Upload failed: {exc}")
+
+
+# Direct uploads: the browser sends the file straight to object storage with a
+# one-time signed URL, so large PDFs never pass through the API's request-body
+# limit (4.5 MB on Vercel). The API then reads the staged file and ingests it.
+
+
+def _direct_upload_supported() -> bool:
+    from app.services.storage import get_storage
+
+    try:
+        return hasattr(get_storage(), "create_upload_url")
+    except Exception:
+        return False
+
+
+@router.get("/upload-options")
+def upload_options(_: User = Depends(get_current_user)):
+    settings = get_settings()
+    direct = _direct_upload_supported()
+    return {"direct": direct, "max_mb": settings.max_direct_upload_mb if direct else settings.max_upload_mb,
+            "max_files": settings.max_batch_files}
+
+
+class DirectUploadIn(BaseModel):
+    filename: str
+    size: int
+
+
+class DirectCompleteIn(BaseModel):
+    key: str
+    filename: str
+    company_id: uuid.UUID | None = None
+    category: str = "auto"
+    job_id: uuid.UUID | None = None
+
+
+def _staging_prefix(user: User) -> str:
+    return f"incoming/{user.id}/"
+
+
+@router.post("/upload-url")
+def create_upload_url(body: DirectUploadIn, user: User = Depends(require_role("editor"))):
+    from app.services.storage import get_storage
+
+    settings = get_settings()
+    if not _direct_upload_supported():
+        raise HTTPException(501, "Direct uploads are not available with this storage backend.")
+    if not body.filename.lower().endswith(".pdf"):
+        raise HTTPException(400, "Only PDF files are accepted.")
+    if body.size <= 0 or body.size > settings.max_direct_upload_mb * 1024 * 1024:
+        raise HTTPException(400, f"The file exceeds the maximum size of {settings.max_direct_upload_mb} MB.")
+    key = f"{_staging_prefix(user)}{uuid.uuid4().hex}.pdf"
+    return {"key": key, "url": get_storage().create_upload_url(key)}
+
+
+@router.post("/upload-complete", response_model=UploadResult)
+def complete_upload(body: DirectCompleteIn, request: Request, db: Session = Depends(get_db),
+                    user: User = Depends(require_role("editor"))):
+    from app.services.storage import StorageError, get_storage
+
+    settings = get_settings()
+    if not body.key.startswith(_staging_prefix(user)) or ".." in body.key:
+        raise HTTPException(403, "This upload does not belong to you.")
+    company = get_company_or_404(db, body.company_id) if body.company_id else None
+    job = get_job_or_404(db, body.job_id) if body.job_id else None
+    if job and job.company_id and company and job.company_id != company.id:
+        raise HTTPException(400, "These documents belong to a different company than the batch.")
+    if job and len(job.items) + 1 > settings.max_batch_files:
+        raise HTTPException(400, f"A batch can contain at most {settings.max_batch_files} documents.")
+    storage = get_storage()
+    try:
+        data = storage.read(body.key)
+    except StorageError:
+        raise HTTPException(404, "The uploaded file was not found. Please upload it again.")
+    try:
+        return _ingest_upload(db, request, user, body.filename, data, "application/pdf", company, job,
+                              body.category, settings.max_direct_upload_mb * 1024 * 1024)
+    finally:
+        try:
+            storage.delete(body.key)  # the document is stored under its own key; drop the staged copy
+        except Exception:
+            pass
 
 
 @router.get("", response_model=Page)

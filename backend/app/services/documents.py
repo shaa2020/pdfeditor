@@ -50,12 +50,14 @@ def slug(text: str) -> str:
     return text[:40] or "Unassigned"
 
 
-def validate_upload(filename: str, data: bytes, content_type: str | None = None) -> pdf_engine.DocumentAnalysis:
+def validate_upload(filename: str, data: bytes, content_type: str | None = None,
+                    max_bytes: int | None = None) -> pdf_engine.DocumentAnalysis:
     settings = get_settings()
     if not data:
         raise UploadRejected("The file is empty.")
-    if len(data) > settings.max_upload_bytes:
-        raise UploadRejected(f"The file exceeds the maximum size of {settings.max_upload_mb} MB.")
+    limit = max_bytes or settings.max_upload_bytes
+    if len(data) > limit:
+        raise UploadRejected(f"The file exceeds the maximum size of {limit // (1024 * 1024)} MB.")
     if not filename.lower().endswith(".pdf"):
         raise UploadRejected("Only PDF files are accepted.")
     if content_type and content_type not in ("application/pdf", "application/x-pdf", "application/octet-stream",

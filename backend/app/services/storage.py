@@ -161,6 +161,14 @@ class SupabaseStorage:  # pragma: no cover - requires external service
         if r.status_code not in (200, 201):
             raise StorageError(f"Storage upload failed: {r.status_code} {r.text[:200]}")
 
+    def create_upload_url(self, key: str) -> str:
+        """One-time signed URL the browser can PUT a file to (valid for 2 hours, no overwrite)."""
+        self._ensure_bucket()
+        r = self.http.post(f"{self.base}/object/upload/sign/{self.bucket}/{self._check_key(key)}")
+        if r.status_code != 200 or "url" not in r.json():
+            raise StorageError(f"Could not create an upload URL: {r.status_code} {r.text[:200]}")
+        return self.base + r.json()["url"]
+
     def read(self, key: str) -> bytes:
         r = self.http.get(f"{self.base}/object/{self.bucket}/{self._check_key(key)}")
         if r.status_code != 200:

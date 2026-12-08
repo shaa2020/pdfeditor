@@ -186,7 +186,7 @@ The repository contains two Vercel projects, both running in `fra1`:
 3. **Frontend environment variable:** set `API_URL=https://<backend domain>`, then deploy (it is read at build time).
 
 Differences from the Docker setup on Vercel:
-- **Uploads:** the request-body limit means at most about 4 MB per PDF.
+- **Uploads:** with `STORAGE_BACKEND=supabase` the browser uploads each PDF straight to the private storage bucket through a one-time signed URL (up to `MAX_DIRECT_UPLOAD_MB`, default 50), so the 4.5 MB request-body limit does not apply; the API then reads and ingests the staged file. `MAX_UPLOAD_MB=4` only applies to the fallback multipart upload.
 - **Background jobs:** OCR and bulk jobs run in short steps driven by the open browser tab (`TASK_BACKEND=steps`): each request OCRs a page or processes a few documents and saves progress, so no request runs long enough to be dropped by the proxy or a mobile browser. Keep the page open while OCR or a bulk job runs; if it is closed, the work resumes where it stopped when the page is opened again.
 - **OCR:** available with the container preset. It runs page by page in those short steps, with progress shown in the editor.
 - **Login rate limiting:** applies per function instance.
@@ -215,6 +215,7 @@ All settings are environment variables; see [`backend/.env.example`](backend/.en
 | `STORAGE_ROOT` | `./storage` | Root folder for local storage |
 | `S3_BUCKET`, `S3_PREFIX`, `S3_ENDPOINT_URL`, `S3_REGION` | – | S3 / MinIO settings. Credentials use the standard AWS variables or an instance role. |
 | `MAX_UPLOAD_MB` | `25` | Maximum size per PDF |
+| `MAX_DIRECT_UPLOAD_MB` | `50` | Maximum size per PDF for direct browser-to-storage uploads (Supabase storage) |
 | `MAX_BATCH_FILES` | `100` | Maximum documents per bulk job |
 | `MAX_PAGES_PER_DOCUMENT` | `500` | Maximum pages per PDF |
 | `REJECT_PDF_JAVASCRIPT` | `true` | Reject PDFs that contain JavaScript or launch actions |
@@ -282,6 +283,7 @@ The year and month come from the detected invoice date, falling back to the uplo
   - filenames are sanitised
   - SHA-256 duplicate detection
 - **File storage:** files are stored under random keys with `0600` permissions and path-traversal protection. Stored files are never overwritten (writes are atomic, and an existing key is refused). They are only reachable through authenticated API endpoints; there are no public file URLs.
+- **Database:** row level security is enabled on every table (migration `0002`). The API connects as the table owner and is unaffected, but hosted Postgres REST APIs (such as Supabase's, reachable with its public key) cannot read or change any data.
 - **Audit log:** all significant actions are recorded with user, IP and details.
 
 ---
