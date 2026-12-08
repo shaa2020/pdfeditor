@@ -381,6 +381,23 @@ def merge_visual_lines(lines: list[Line]) -> list[Line]:
     return merged
 
 
+_DESCENDERS = set("gjpqy,;()[]{}|/")
+_TALL = set("bdfhklt0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ€$%&#@!?'\"")
+
+
+def _ocr_font_size(text: str, height: float) -> float:
+    """Estimate the font size from an OCR word box using the glyph shapes it contains.
+
+    Tesseract boxes are tight around the ink, so their height depends on the
+    letters: x-height only (~0.52 em), capitals/digits/ascenders (~0.73 em),
+    plus descenders (~0.93 em).
+    """
+    has_desc = any(c in _DESCENDERS for c in text)
+    has_tall = any(c in _TALL for c in text)
+    ratio = 0.93 if (has_desc and has_tall) else 0.75 if has_desc else 0.73 if has_tall else 0.52
+    return height / ratio
+
+
 def ocr_words_to_lines(page_no: int, words: list[dict[str, Any]]) -> list[Line]:
     """Convert OCR words ({text, bbox, conf, line_key}) into Line objects."""
     by_line: dict[Any, list[dict[str, Any]]] = {}
@@ -400,18 +417,23 @@ def ocr_words_to_lines(page_no: int, words: list[dict[str, Any]]) -> list[Line]:
         segments.append(seg)
     lines: list[Line] = []
     for ws in segments:
-        heights = [w["bbox"][3] - w["bbox"][1] for w in ws]
-        size = max(6.0, sorted(heights)[len(heights) // 2] * 0.85)
+        sizes = sorted(_ocr_font_size(w["text"], w["bbox"][3] - w["bbox"][1]) for w in ws)
+        size = max(6.0, sizes[len(sizes) // 2])
         style = TextStyle(font="Helvetica", size=size, color=0, flags=0)
         chars: list[CharInfo] = []
         for i, w in enumerate(ws):
             x0, y0, x1, y1 = w["bbox"]
             txt = w["text"]
-            step = (x1 - x0) / max(1, len(txt))
-            baseline = y1 - (y1 - y0) * 0.18
-            for j, c in enumerate(txt):
-                cb = (x0 + j * step, y0, x0 + (j + 1) * step, y1)
+            baseline = y1 - (y1 - y0) * (0.18 if any(c in _DESCENDERS for c in txt) else 0.0)
+            # Spread the word box over its characters by real glyph widths, so a
+            # match that ends before a narrow "," or "." still covers whole glyphs.
+            widths = [max(pymupdf.get_text_length(c, fontname="helv", fontsize=10), 1.0) for c in txt]
+            scale = (x1 - x0) / sum(widths)
+            cx = x0
+            for c, cw in zip(txt, widths):
+                cb = (cx, y0, cx + cw * scale, y1)
                 chars.append(CharInfo(c, cb, (cb[0], baseline), 0))
+                cx += cw * scale
             if i < len(ws) - 1:
                 nx0 = ws[i + 1]["bbox"][0]
                 chars.append(CharInfo(" ", (x1, y0, nx0, y1), (x1, baseline), 0))
@@ -747,7 +769,8 @@ def _sample_background(page: pymupdf.Page, rect: pymupdf.Rect) -> tuple[float, f
     try:
         clip = pymupdf.Rect(rect.x0 - 3, rect.y0 - 3, rect.x1 + 3, rect.y1 + 3) & page.rect
         pix = page.get_pixmap(clip=clip, matrix=pymupdf.Matrix(2, 2), alpha=False, annots=False)
-        counts: Counter[tuple[int, int, int]] = Counter()
+        # Group similar colours (scans are noisy), then average the dominant group.
+        buckets: dict[tuple[int, int, int], list[tuple[int, int, int]]] = {}
         w, h, n = pix.width, pix.height, pix.n
         samples = pix.samples
         ring = 3
@@ -756,10 +779,12 @@ def _sample_background(page: pymupdf.Page, rect: pymupdf.Rect) -> tuple[float, f
                 if ring <= x < w - ring and ring <= y < h - ring:
                     continue
                 i = (y * w + x) * n
-                counts[(samples[i], samples[i + 1], samples[i + 2])] += 1
-        if counts:
-            (r, g, b), _ = counts.most_common(1)[0]
-            return (r / 255, g / 255, b / 255)
+                px = (samples[i], samples[i + 1], samples[i + 2])
+                buckets.setdefault((px[0] // 24, px[1] // 24, px[2] // 24), []).append(px)
+        if buckets:
+            group = max(buckets.values(), key=len)
+            k = len(group)
+            return tuple(sum(p[c] for p in group) / k / 255 for c in range(3))  # type: ignore[return-value]
     except Exception:
         pass
     return (1.0, 1.0, 1.0)
@@ -889,7 +914,9 @@ def _apply_page(
 
     for ch in overlay:
         r = pymupdf.Rect(ch["rect"])
-        cover = pymupdf.Rect(r.x0 - 0.8, r.y0 - 0.5, r.x1 + 0.8, r.y1 + 0.5)
+        # Scanned text has blurred edges: cover OCR boxes more generously.
+        pad_x, pad_y = (max(1.2, r.height * 0.15), max(0.8, r.height * 0.12)) if ch.get("ocr") else (0.8, 0.5)
+        cover = pymupdf.Rect(r.x0 - pad_x, r.y0 - pad_y, r.x1 + pad_x, r.y1 + pad_y)
         page.draw_rect(cover, color=None, fill=backgrounds[ch["id"]], overlay=True)
 
     for ch in native + overlay:

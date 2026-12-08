@@ -64,3 +64,8 @@ export const JOB_STATUS: Record<string, { label: string; variant: Variant }> = {
 export function colorToHex(color: number): string {
   return `#${(color ?? 0).toString(16).padStart(6, "0")}`;
 }
+
+/** OCR runs that have been "analysing" this long were interrupted (the backend allows a retry). */
+export function isStaleAnalysis(doc: { status: string; updated_at: string }): boolean {
+  return doc.status === "analysing" && Date.now() - new Date(doc.updated_at).getTime() > 10 * 60 * 1000;
+}

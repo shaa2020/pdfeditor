@@ -329,3 +329,30 @@ def test_production_requires_real_secret():
     with pytest.raises(ValidationError):
         Settings(environment="production", secret_key="change-me-in-production")
     assert Settings(environment="production", secret_key="x" * 40).secret_key == "x" * 40
+
+
+def test_ocr_cannot_run_twice_but_stale_run_can_be_retried(client):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import update
+
+    from app.core.database import SessionLocal
+    from app.models import Document
+    from app.services.ocr import ocr_available
+
+    if not ocr_available():
+        return
+    res = upload(client, [("scan2.pdf", make_scanned(make_invoice(invoice_number="INV-2026-031")))])
+    doc_id = res[0]["document"]["id"]
+    with SessionLocal() as db:  # simulate a run in progress
+        db.execute(update(Document).where(Document.id == doc_id).values(status="analysing",
+                                                                         updated_at=datetime.now(timezone.utc)))
+        db.commit()
+    assert client.post(f"/api/documents/{doc_id}/ocr").status_code == 409
+    with SessionLocal() as db:  # simulate an interrupted run (instance killed)
+        db.execute(update(Document).where(Document.id == doc_id).values(
+            updated_at=datetime.now(timezone.utc) - timedelta(minutes=30)))
+        db.commit()
+    r = client.post(f"/api/documents/{doc_id}/ocr")
+    assert r.status_code == 200, r.text
+    assert client.get(f"/api/documents/{doc_id}").json()["status"] in ("ready", "requires_review")

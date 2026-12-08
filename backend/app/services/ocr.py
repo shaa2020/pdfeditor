@@ -6,8 +6,8 @@ and a confidence score (0-100) so that the UI can communicate uncertainty.
 
 from __future__ import annotations
 
-import io
 import shutil
+import threading
 from typing import Any
 
 import pymupdf
@@ -30,8 +30,23 @@ def _languages(requested: str) -> str:
     return "+".join(langs) or "eng"
 
 
+# Rendered page images are capped at this many pixels on the long edge
+# (A4 at 300 dpi is ~3500 px). Phone scans often have huge page sizes that
+# would otherwise need hundreds of MB per page.
+MAX_OCR_SIDE_PX = 4200
+PAGE_TIMEOUT_S = 120
+# One OCR job at a time per process: Tesseract is CPU- and memory-heavy, and
+# parallel runs on a small instance (e.g. 2 GB) can exhaust memory.
+_ocr_lock = threading.Lock()
+
+
 def ocr_document(data: bytes, pages: list[int] | None = None) -> dict[int, list[dict[str, Any]]]:
     """Run OCR on the given pages (default: all) and return words per page."""
+    with _ocr_lock:
+        return _ocr_document(data, pages)
+
+
+def _ocr_document(data: bytes, pages: list[int] | None = None) -> dict[int, list[dict[str, Any]]]:
     if not ocr_available():
         raise RuntimeError("OCR engine (tesseract) is not installed on the server.")
     import pytesseract
@@ -46,10 +61,17 @@ def ocr_document(data: bytes, pages: list[int] | None = None) -> dict[int, list[
         for page in doc:
             if pages is not None and page.number not in pages:
                 continue
-            pix = page.get_pixmap(dpi=dpi, alpha=False)
-            img = Image.open(io.BytesIO(pix.tobytes("png")))
-            info = pytesseract.image_to_data(img, lang=lang, output_type=pytesseract.Output.DICT)
-            scale = 72.0 / dpi
+            long_edge_pt = max(page.rect.width, page.rect.height) or 1
+            page_dpi = max(72, min(dpi, int(MAX_OCR_SIDE_PX * 72 / long_edge_pt)))
+            pix = page.get_pixmap(dpi=page_dpi, alpha=False, colorspace=pymupdf.csGRAY)
+            img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+            del pix
+            try:
+                info = pytesseract.image_to_data(img, lang=lang, output_type=pytesseract.Output.DICT,
+                                                 timeout=PAGE_TIMEOUT_S)
+            finally:
+                img.close()
+            scale = 72.0 / page_dpi
             # pixmap coordinates are in the rotated (displayed) space -> map back to PDF space
             derot = page.derotation_matrix
             words: list[dict[str, Any]] = []

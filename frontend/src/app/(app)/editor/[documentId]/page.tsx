@@ -1,10 +1,11 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
 import { ArrowLeft, CheckCircle2, Columns2, Download, Eye, FileSearch, ListChecks, Pencil, Plus, Replace, Save, ScanLine, Search, Type } from "lucide-react";
 import { api, download, fileUrl } from "@/lib/api";
+import { isStaleAnalysis } from "@/lib/format";
 import type { Change, ChangeResult, DetectedField, DocumentDetail, JobDetail, JobItem, TextLine } from "@/lib/types";
 import { useAuth } from "@/components/auth-provider";
 import { ErrorBox, Notice, StatusBadge, ValidationList } from "@/components/common";
@@ -36,6 +37,14 @@ export default function SingleEditorPage() {
   const [lines, setLines] = useState<TextLine[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection>(null);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const detailRef = useRef<HTMLDivElement>(null);
+  // Below the xl breakpoint the panels are stacked: bring the editor panel into
+  // view when a field, line or area is picked, so it's obvious what to do next.
+  useEffect(() => {
+    if (!selection || window.matchMedia("(min-width: 1280px)").matches) return;
+    detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [selection]);
   const [view, setView] = useState<ViewMode>("original");
   const [page, setPage] = useState(0);
   const [results, setResults] = useState<ChangeResult[]>([]);
@@ -211,8 +220,19 @@ export default function SingleEditorPage() {
 
       {scannedWithoutOcr && (
         <Notice variant="warning" className="mb-3">
-          This PDF is scanned and has no selectable text. {doc.status === "analysing" ? "OCR is running — reload in a moment." : (
-            <Button size="sm" variant="outline" className="ml-2 h-7" onClick={() => api.post(`/documents/${doc.id}/ocr`).then(() => toast.success("OCR started — reopen the editor when it completes")).catch((e) => toast.error(e.message))}><ScanLine /> Run OCR</Button>
+          This PDF is scanned and has no selectable text. {doc.status === "analysing" && !isStaleAnalysis(doc) ? "OCR is running — reload in a moment." : (
+            <Button size="sm" variant="outline" className="ml-2 h-7" loading={ocrBusy} onClick={async () => {
+              setOcrBusy(true);
+              try {
+                await api.post(`/documents/${doc.id}/ocr`);
+                toast.success("OCR finished");
+                setJob(null); setSelection(null); setStartKey((k) => k + 1);
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : "OCR failed");
+              } finally {
+                setOcrBusy(false);
+              }
+            }}><ScanLine /> {ocrBusy ? "Running OCR…" : isStaleAnalysis(doc) ? "Retry OCR" : "Run OCR"}</Button>
           )} You can still select an area manually; replacements on scanned pages are placed as overlays.
         </Notice>
       )}
@@ -317,7 +337,7 @@ export default function SingleEditorPage() {
         </div>
 
         {/* right panel */}
-        <Card className="order-3 max-h-[calc(100vh-180px)] overflow-y-auto p-4">
+        <Card ref={detailRef} className="order-3 scroll-mt-20 p-4 xl:max-h-[calc(100vh-180px)] xl:overflow-y-auto">
           {!item ? (
             <Spinner />
           ) : selection?.kind === "change" && activeChange ? (

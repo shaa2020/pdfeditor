@@ -242,7 +242,7 @@ export function PdfViewer({
   };
 
   const selectionActive = selectable && selecting;
-  const overlayPos = (e: React.MouseEvent) => {
+  const overlayPos = (e: React.PointerEvent | React.MouseEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
@@ -289,6 +289,12 @@ export function PdfViewer({
           </Button>
         </Tooltip>
       </div>
+      {selectionActive && (
+        <div className="flex items-center justify-between gap-2 border-b bg-primary/10 px-3 py-1.5 text-xs text-primary">
+          <span>Drag a box over the text you want to replace (touch: drag with one finger).</span>
+          <button type="button" className="font-medium underline" onClick={() => setSelecting(false)}>Cancel</button>
+        </div>
+      )}
       <div ref={scrollRef} className="relative flex-1 overflow-auto bg-muted/50" style={{ minHeight: fullscreen ? undefined : minHeight }}>
         {loading && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-muted/40">
@@ -302,19 +308,26 @@ export function PdfViewer({
             <canvas ref={canvasRef} />
             {viewport && (
               <div
-                className={cn("absolute inset-0", selectionActive && "cursor-crosshair")}
-                onMouseDown={(e) => {
-                  if (!selectionActive) return;
+                className={cn("absolute inset-0", selectionActive && "cursor-crosshair select-none")}
+                // Pointer events cover mouse, touch and pen. While selecting, stop the
+                // browser from scrolling/zooming on touch so a drag draws the area.
+                style={selectionActive ? { touchAction: "none" } : undefined}
+                onPointerDown={(e) => {
+                  if (!selectionActive || (e.pointerType === "mouse" && e.button !== 0)) return;
+                  e.preventDefault();
+                  e.currentTarget.setPointerCapture(e.pointerId);
                   const { x, y } = overlayPos(e);
                   setDrag({ x0: x, y0: y, x1: x, y1: y });
                 }}
-                onMouseMove={(e) => {
+                onPointerMove={(e) => {
                   if (!drag) return;
                   const { x, y } = overlayPos(e);
                   setDrag({ ...drag, x1: x, y1: y });
                 }}
-                onMouseUp={() => {
+                onPointerCancel={() => setDrag(null)}
+                onPointerUp={(e) => {
                   if (!drag) return;
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
                   const [ax, ay] = toPdf(Math.min(drag.x0, drag.x1), Math.min(drag.y0, drag.y1));
                   const [bx, by] = toPdf(Math.max(drag.x0, drag.x1), Math.max(drag.y0, drag.y1));
                   setDrag(null);

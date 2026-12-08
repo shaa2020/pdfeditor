@@ -1,8 +1,8 @@
 import uuid
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_company_or_404, get_document_or_404, get_job_or_404, pdf_headers, stream_bytes
@@ -280,13 +280,27 @@ def delete_document(document_id: uuid.UUID, request: Request, confirm: bool = Qu
     return {"ok": True}
 
 
+OCR_STALE_MINUTES = 10
+
+
 @router.post("/{document_id}/ocr", response_model=DocumentOut)
 def start_ocr(document_id: uuid.UUID, request: Request, db: Session = Depends(get_db),
               user: User = Depends(require_role("editor"))):
     doc = get_document_or_404(db, document_id)
     if not ocr_service.ocr_available():
         raise HTTPException(503, "OCR is not available on this server (tesseract is not installed).")
-    doc.status = "analysing"
+    # Refuse a second run while one is in progress. A run that has been
+    # "analysing" for over 10 minutes is treated as interrupted and may be retried.
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=OCR_STALE_MINUTES)
+    claimed = db.execute(
+        update(Document)
+        .where(Document.id == doc.id, or_(Document.status != "analysing", Document.updated_at < cutoff))
+        .values(status="analysing", updated_at=datetime.now(timezone.utc))
+    ).rowcount
+    if not claimed:
+        db.rollback()
+        raise HTTPException(409, "OCR is already running for this document. Please wait a moment.")
+    db.refresh(doc)
     audit(db, user, "document.ocr_started", "document", doc.id, company_id=doc.company_id,
           summary=f"Started OCR for {doc.filename}", request=request)
     db.commit()
