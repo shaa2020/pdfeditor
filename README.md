@@ -163,7 +163,9 @@ Point the tests at another database with `TEST_DATABASE_URL`.
 
 ## Deploying to Vercel + Supabase
 
-The repository contains two Vercel projects: `backend/` (FastAPI as a Python function) and `frontend/` (Next.js). Both run in `fra1`.
+The repository contains two Vercel projects, both running in `fra1`:
+- `backend/` is deployed as a **container image** from `backend/Dockerfile.vercel`, which includes Tesseract so OCR works. Set the project's Framework Preset to **Container**. With the FastAPI preset it runs as a plain Python function without OCR instead.
+- `frontend/` is Next.js.
 
 1. **Database and storage.** Install the **Supabase** integration from the Vercel Marketplace on the backend project. It provides `POSTGRES_URL`, `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_SECRET_KEY`.
    - `POSTGRES_URL` is normalised automatically. The transaction pooler on port 6543 is supported.
@@ -186,10 +188,10 @@ The repository contains two Vercel projects: `backend/` (FastAPI as a Python fun
 Differences from the Docker setup on Vercel:
 - **Uploads:** the request-body limit means at most about 4 MB per PDF.
 - **Background jobs:** bulk jobs and previews run within the request (`TASK_BACKEND=sync`, up to 300 s).
-- **OCR:** unavailable, because the Tesseract binary isn't present. Scanned PDFs are still detected and can be edited in overlay mode.
+- **OCR:** available with the container preset, and runs during the upload request. Very long scanned documents can approach the 300 s limit.
 - **Login rate limiting:** applies per function instance.
 
-For OCR and Celery workers, run the backend from its Dockerfile on a container host instead, keep Supabase for the database and storage, and point the frontend's `API_URL` at it.
+For Celery workers and uploads larger than 4 MB, run the backend from its Dockerfile on a container host instead, keep Supabase for the database and storage, and point the frontend's `API_URL` at it.
 
 ---
 
