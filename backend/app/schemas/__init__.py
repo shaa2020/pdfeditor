@@ -1,0 +1,374 @@
+"""Pydantic request/response schemas."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import date, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+
+class ORM(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+# ---------------------------------------------------------------- auth
+
+
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=10, max_length=128)
+    full_name: str = Field(default="", max_length=255)
+
+    @field_validator("password")
+    @classmethod
+    def strong(cls, v: str) -> str:
+        if not (re.search(r"[A-Za-z]", v) and re.search(r"\d", v)):
+            raise ValueError("Password must contain letters and numbers.")
+        return v
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class UserOut(ORM):
+    id: uuid.UUID
+    email: str
+    full_name: str
+    role: str
+    is_active: bool
+    created_at: datetime
+    last_login_at: datetime | None = None
+
+
+class UserCreateIn(RegisterIn):
+    role: Literal["admin", "editor", "viewer"] = "editor"
+
+
+class UserUpdateIn(BaseModel):
+    full_name: str | None = None
+    role: Literal["admin", "editor", "viewer"] | None = None
+    is_active: bool | None = None
+    password: str | None = Field(default=None, min_length=10, max_length=128)
+
+
+# ---------------------------------------------------------------- companies
+
+IBAN_CLEAN = re.compile(r"\s+")
+
+
+class CompanyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    legal_name: str | None = Field(default=None, max_length=255)
+    kvk_number: str | None = Field(default=None, max_length=20)
+    vat_number: str | None = Field(default=None, max_length=30)
+    address: str | None = Field(default=None, max_length=255)
+    postal_code: str | None = Field(default=None, max_length=20)
+    city: str | None = Field(default=None, max_length=120)
+    country: str | None = Field(default=None, max_length=80)
+    email: EmailStr | None = None
+    phone: str | None = Field(default=None, max_length=50)
+    iban: str | None = Field(default=None, max_length=40)
+    website: str | None = Field(default=None, max_length=255)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def empty_to_none(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            v = v.strip()
+            return v or None
+        return v
+
+    @field_validator("kvk_number")
+    @classmethod
+    def check_kvk(cls, v: str | None) -> str | None:
+        if v and not re.fullmatch(r"\d{8}", v):
+            raise ValueError("KVK number must be 8 digits.")
+        return v
+
+    @field_validator("iban")
+    @classmethod
+    def check_iban(cls, v: str | None) -> str | None:
+        if not v:
+            return v
+        from app.services.fields import _iban_valid
+
+        v = IBAN_CLEAN.sub("", v).upper()
+        if not _iban_valid(v):
+            raise ValueError("IBAN is not valid.")
+        return v
+
+    @field_validator("website")
+    @classmethod
+    def check_website(cls, v: str | None) -> str | None:
+        if v and not re.match(r"^https?://", v):
+            v = "https://" + v
+        return v
+
+
+class CompanyOut(ORM):
+    id: uuid.UUID
+    name: str
+    legal_name: str | None
+    kvk_number: str | None
+    vat_number: str | None
+    address: str | None
+    postal_code: str | None
+    city: str | None
+    country: str | None
+    email: str | None
+    phone: str | None
+    iban: str | None
+    website: str | None
+    has_logo: bool = False
+    created_at: datetime
+    updated_at: datetime
+    document_count: int = 0
+    edited_count: int = 0
+    invoice_count: int = 0
+
+
+# ---------------------------------------------------------------- documents
+
+
+class CompanyRef(ORM):
+    id: uuid.UUID
+    name: str
+
+
+class DocumentOut(ORM):
+    id: uuid.UUID
+    filename: str
+    original_filename: str
+    company: CompanyRef | None
+    company_id: uuid.UUID | None
+    category: str
+    status: str
+    invoice_number: str | None
+    invoice_date: date | None
+    folder_year: int
+    folder_month: int
+    file_size: int
+    page_count: int
+    is_scanned: bool
+    needs_ocr: bool
+    ocr_done: bool
+    is_edited: bool
+    created_at: datetime
+    updated_at: datetime
+    last_edited_at: datetime | None
+    current_version_id: uuid.UUID | None
+    warnings: list[Any] | None = None
+    error: str | None = None
+
+
+class VersionOut(ORM):
+    id: uuid.UUID
+    version_number: int
+    kind: str
+    file_size: int
+    page_count: int
+    note: str | None
+    created_at: datetime
+    based_on_version_id: uuid.UUID | None
+    job_id: uuid.UUID | None
+    changes: list[Any] | None = None
+    results: list[Any] | None = None
+    rules_applied: list[Any] | None = None
+    created_by_name: str | None = None
+
+
+class FieldOut(ORM):
+    id: uuid.UUID
+    field_type: str
+    label: str
+    value: str
+    page: int
+    rect: list[float]
+    confidence: float
+    source: str
+    group: str | None
+
+
+class DocumentDetail(DocumentOut):
+    versions: list[VersionOut]
+    fields: list[FieldOut]
+    validation: list[Any] | None
+    field_summary: dict[str, Any] | None
+    ocr_summary: dict[str, Any] | None
+    analysis: dict[str, Any] | None
+
+
+class DocumentUpdateIn(BaseModel):
+    filename: str | None = Field(default=None, min_length=1, max_length=200)
+    category: Literal["sales_invoice", "purchase_invoice", "quotation", "receipt", "contract", "other"] | None = None
+
+
+class MoveIn(BaseModel):
+    company_id: uuid.UUID | None
+
+
+class IdsIn(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=1000)
+    version: Literal["current", "original", "edited"] = "current"
+
+
+class UploadResult(BaseModel):
+    filename: str
+    ok: bool
+    document: DocumentOut | None = None
+    error: str | None = None
+    duplicate_of: uuid.UUID | None = None
+
+
+# ---------------------------------------------------------------- editing
+
+
+class RuleIn(BaseModel):
+    id: str | None = None
+    find: str = Field(min_length=1, max_length=1000)
+    replace: str = Field(default="", max_length=1000)
+    case_sensitive: bool = False
+    whole_word: bool = False
+    enabled: bool = True
+    scope: Literal["all", "selected", "company"] = "all"
+    document_ids: list[uuid.UUID] = []
+    company_id: uuid.UUID | None = None
+
+
+class RuleOut(ORM):
+    id: uuid.UUID
+    find: str
+    replace: str
+    case_sensitive: bool
+    whole_word: bool
+    enabled: bool
+    scope: str
+    document_ids: list[str]
+    company_id: uuid.UUID | None
+    position: int
+
+
+class JobCreateIn(BaseModel):
+    kind: Literal["single", "bulk"]
+    name: str = Field(default="", max_length=255)
+    company_id: uuid.UUID | None = None
+    document_ids: list[uuid.UUID] = []
+
+
+class JobItemOut(ORM):
+    id: uuid.UUID
+    document_id: uuid.UUID
+    document: DocumentOut
+    position: int
+    selected: bool
+    status: str
+    changes: list[Any]
+    results: list[Any] | None
+    rule_overrides: dict[str, Any]
+    validation: list[Any] | None
+    error: str | None
+    attempts: int
+    result_version_id: uuid.UUID | None
+    base_version_id: uuid.UUID | None
+
+
+class JobOut(ORM):
+    id: uuid.UUID
+    kind: str
+    name: str
+    company_id: uuid.UUID | None
+    company: CompanyRef | None
+    status: str
+    created_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None
+    counts: dict[str, int] = {}
+    created_by_name: str | None = None
+
+
+class JobDetail(JobOut):
+    items: list[JobItemOut]
+    rules: list[RuleOut]
+
+
+class FieldChangeIn(BaseModel):
+    field_id: uuid.UUID
+    new_value: str = Field(max_length=1000)
+
+
+class RegionChangeIn(BaseModel):
+    page: int = Field(ge=0)
+    rect: list[float] = Field(min_length=4, max_length=4)
+    new_text: str = Field(max_length=1000)
+    mode: Literal["auto", "native", "overlay"] = "auto"
+
+
+class FindReplaceIn(BaseModel):
+    find: str = Field(min_length=1, max_length=1000)
+    replace: str = Field(default="", max_length=1000)
+    case_sensitive: bool = False
+    whole_word: bool = False
+
+
+class ChangeUpdateIn(BaseModel):
+    status: Literal["pending", "approved", "rejected"] | None = None
+    new_text: str | None = Field(default=None, max_length=1000)
+    align: Literal["auto", "left", "right", "center"] | None = None
+    mode: Literal["auto", "native", "overlay"] | None = None
+    dx: float | None = Field(default=None, ge=-200, le=200)
+    dy: float | None = Field(default=None, ge=-200, le=200)
+    font_size: float | None = Field(default=None, ge=0, le=96)
+
+
+class BulkDecisionIn(BaseModel):
+    status: Literal["approved", "rejected", "pending"]
+    change_ids: list[str] | None = None
+    only_unflagged: bool = False
+
+
+class ItemUpdateIn(BaseModel):
+    selected: bool | None = None
+    rule_overrides: dict[str, Any] | None = None
+
+
+class AssignCompanyIn(BaseModel):
+    item_ids: list[uuid.UUID]
+    company_id: uuid.UUID | None
+
+
+class TemplateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    description: str | None = None
+    rules: list[RuleIn] = []
+
+
+class TemplateOut(ORM):
+    id: uuid.UUID
+    name: str
+    description: str | None
+    created_at: datetime
+    rules: list[RuleOut]
+
+
+class AuditOut(ORM):
+    id: uuid.UUID
+    action: str
+    entity_type: str
+    entity_id: str | None
+    company_id: uuid.UUID | None
+    summary: str
+    details: dict[str, Any] | None
+    created_at: datetime
+    user_name: str | None = None
+
+
+class Page(BaseModel):
+    items: list[Any]
+    total: int
+    page: int
+    page_size: int

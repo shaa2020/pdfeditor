@@ -1,0 +1,1023 @@
+"""PDF processing engine built on PyMuPDF.
+
+The engine has a single responsibility: turn a list of *change specifications*
+into a new PDF while preserving everything that was not explicitly targeted.
+
+Two editing approaches are implemented:
+
+* ``native``  - the original glyphs are removed with a redaction that touches
+  text only (images and vector graphics are kept), then the replacement text
+  is inserted at the original baseline with matching size/colour.
+* ``overlay`` - the original content is covered by a rectangle filled with the
+  sampled background colour and the replacement text is drawn on top. Used for
+  scanned pages (OCR) or when native replacement would disturb other content.
+
+After each page is edited the engine verifies that every word *outside* the
+edited areas is still present and unchanged. If verification fails for a
+native edit the page is restored and re-done in overlay mode; if that also
+fails the change is flagged for manual review. Nothing is changed silently.
+
+Single-document editing and bulk editing both go through ``apply_changes``.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+import uuid
+from collections import Counter
+from dataclasses import asdict, dataclass, field
+from typing import Any, Iterable
+
+import pymupdf
+
+# --------------------------------------------------------------------------------------
+# Data structures
+# --------------------------------------------------------------------------------------
+
+
+@dataclass
+class CharInfo:
+    c: str
+    bbox: tuple[float, float, float, float]
+    origin: tuple[float, float]
+    style: int  # index into Line.styles
+
+
+@dataclass
+class TextStyle:
+    font: str
+    size: float
+    color: int
+    flags: int
+    ascender: float = 0.9
+    descender: float = -0.2
+
+    @property
+    def bold(self) -> bool:
+        return bool(self.flags & 16) or "bold" in self.font.lower() or "black" in self.font.lower()
+
+    @property
+    def italic(self) -> bool:
+        lower = self.font.lower()
+        return bool(self.flags & 2) or "italic" in lower or "oblique" in lower
+
+    @property
+    def serif(self) -> bool:
+        lower = self.font.lower()
+        if any(k in lower for k in ("times", "serif", "georgia", "garamond", "cambria", "roman")):
+            return "sans" not in lower
+        return bool(self.flags & 4) and "sans" not in lower and "arial" not in lower and "helv" not in lower
+
+    @property
+    def mono(self) -> bool:
+        lower = self.font.lower()
+        return bool(self.flags & 8) or "courier" in lower or "mono" in lower
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"font": self.font, "size": round(self.size, 3), "color": self.color, "flags": self.flags}
+
+
+@dataclass
+class Line:
+    page: int
+    chars: list[CharInfo]
+    styles: list[TextStyle]
+    source: str = "text"  # "text" | "ocr"
+    confidence: float | None = None
+
+    @property
+    def text(self) -> str:
+        return "".join(ch.c for ch in self.chars)
+
+    @property
+    def bbox(self) -> tuple[float, float, float, float]:
+        return _union([c.bbox for c in self.chars if not c.c.isspace()] or [c.bbox for c in self.chars])
+
+
+@dataclass
+class Match:
+    page: int
+    rect: list[float]
+    text: str
+    context: str
+    style: dict[str, Any]
+    origin: list[float]
+    min_x: float
+    max_x: float
+    line_text: str
+    line_bbox: list[float]
+    is_partial_word: bool = False
+    mixed_styles: bool = False
+    numeric: bool = False
+    at_segment_end: bool = False
+    source: str = "text"
+    confidence: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class ChangeResult:
+    id: str
+    applied: bool
+    mode_used: str | None = None
+    font_used: str | None = None
+    font_substituted: bool = False
+    final_size: float | None = None
+    inserted_rect: list[float] | None = None
+    verified: bool = True
+    overflow: bool = False
+    requires_review: bool = False
+    warnings: list[str] = field(default_factory=list)
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class PageAnalysis:
+    number: int
+    width: float
+    height: float
+    rotation: int
+    char_count: int
+    image_coverage: float
+    is_scanned: bool
+
+
+@dataclass
+class DocumentAnalysis:
+    page_count: int
+    pages: list[PageAnalysis]
+    is_scanned: bool
+    needs_ocr: bool
+    is_encrypted: bool
+    has_javascript: bool
+    fonts: list[str]
+    metadata: dict[str, Any]
+    warnings: list[str]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class PDFValidationError(ValueError):
+    """Raised when a file is not a valid / acceptable PDF."""
+
+
+# --------------------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------------------
+
+AMOUNT_RE = re.compile(r"^[\s€$£]*[-+]?\(?\d{1,3}([.,\s]?\d{3})*([.,]\d{1,2})?\)?[\s€$£%]*$")
+
+
+def _union(rects: Iterable[Iterable[float]]) -> tuple[float, float, float, float]:
+    rects = list(rects)
+    if not rects:
+        return (0.0, 0.0, 0.0, 0.0)
+    return (
+        min(r[0] for r in rects),
+        min(r[1] for r in rects),
+        max(r[2] for r in rects),
+        max(r[3] for r in rects),
+    )
+
+
+def _intersects(a: Iterable[float], b: Iterable[float], pad: float = 0.0) -> bool:
+    a = list(a)
+    b = list(b)
+    return not (a[2] + pad <= b[0] or b[2] + pad <= a[0] or a[3] + pad <= b[1] or b[3] + pad <= a[1])
+
+
+def int_to_rgb(color: int) -> tuple[float, float, float]:
+    return (((color >> 16) & 255) / 255.0, ((color >> 8) & 255) / 255.0, (color & 255) / 255.0)
+
+
+def is_numeric_text(text: str) -> bool:
+    return bool(text.strip()) and bool(AMOUNT_RE.match(text.strip()))
+
+
+def open_pdf(data: bytes) -> pymupdf.Document:
+    try:
+        doc = pymupdf.open(stream=data, filetype="pdf")
+    except Exception as exc:  # pragma: no cover - depends on MuPDF error types
+        raise PDFValidationError(f"The file could not be opened as a PDF: {exc}") from exc
+    if not doc.is_pdf:
+        raise PDFValidationError("The file is not a PDF document.")
+    return doc
+
+
+# --------------------------------------------------------------------------------------
+# Analysis
+# --------------------------------------------------------------------------------------
+
+
+def detect_javascript(doc: pymupdf.Document) -> bool:
+    try:
+        for xref in range(1, doc.xref_length()):
+            obj = doc.xref_object(xref, compressed=False) or ""
+            if "/JavaScript" in obj or "/JS " in obj or "/JS(" in obj or "/JS<" in obj or "/Launch" in obj:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def analyse_pdf(data: bytes) -> DocumentAnalysis:
+    """Inspect a PDF: page geometry, text presence, scan detection, fonts, risks."""
+    if not data.startswith(b"%PDF-") and b"%PDF-" not in data[:1024]:
+        raise PDFValidationError("The file does not have a PDF header.")
+    doc = open_pdf(data)
+    warnings: list[str] = []
+    is_encrypted = bool(doc.needs_pass)
+    if is_encrypted:
+        doc.close()
+        return DocumentAnalysis(0, [], False, False, True, False, [], {}, ["The PDF is password protected."])
+
+    pages: list[PageAnalysis] = []
+    fonts: set[str] = set()
+    for page in doc:
+        text = page.get_text("text") or ""
+        char_count = len(re.sub(r"\s", "", text))
+        area = abs(page.rect) or 1.0
+        covered = 0.0
+        try:
+            for info in page.get_image_info():
+                bbox = pymupdf.Rect(info["bbox"]) & page.rect
+                if not bbox.is_empty:
+                    covered += abs(bbox)
+        except Exception:
+            pass
+        coverage = min(1.0, covered / area)
+        scanned = char_count < 25 and coverage > 0.35
+        pages.append(
+            PageAnalysis(
+                number=page.number,
+                width=round(page.rect.width, 2),
+                height=round(page.rect.height, 2),
+                rotation=page.rotation,
+                char_count=char_count,
+                image_coverage=round(coverage, 3),
+                is_scanned=scanned,
+            )
+        )
+        for f in page.get_fonts():
+            fonts.add(f[3])
+
+    scanned_pages = sum(1 for p in pages if p.is_scanned)
+    empty_pages = sum(1 for p in pages if p.char_count == 0)
+    is_scanned = bool(pages) and scanned_pages >= max(1, len(pages) / 2)
+    needs_ocr = scanned_pages > 0 or (bool(pages) and empty_pages == len(pages))
+    if is_scanned:
+        warnings.append("This document appears to be scanned (images instead of selectable text). OCR is required.")
+    elif scanned_pages:
+        warnings.append(f"{scanned_pages} page(s) appear to be scanned and need OCR.")
+    has_js = detect_javascript(doc)
+    if has_js:
+        warnings.append("The PDF contains JavaScript or launch actions.")
+    meta = {k: v for k, v in (doc.metadata or {}).items() if v}
+    doc.close()
+    return DocumentAnalysis(
+        page_count=len(pages),
+        pages=pages,
+        is_scanned=is_scanned,
+        needs_ocr=needs_ocr,
+        is_encrypted=False,
+        has_javascript=has_js,
+        fonts=sorted(fonts),
+        metadata=meta,
+        warnings=warnings,
+    )
+
+
+# --------------------------------------------------------------------------------------
+# Text extraction into "visual lines"
+# --------------------------------------------------------------------------------------
+
+
+def _raw_lines(page: pymupdf.Page) -> list[Line]:
+    raw = page.get_text("rawdict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_PRESERVE_LIGATURES)
+    lines: list[Line] = []
+    for block in raw.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for ln in block.get("lines", []):
+            if abs(ln.get("dir", (1, 0))[1]) > 0.01:  # skip rotated / vertical text
+                continue
+            styles: list[TextStyle] = []
+            chars: list[CharInfo] = []
+            for span in ln.get("spans", []):
+                style = TextStyle(
+                    font=span.get("font", ""),
+                    size=float(span.get("size", 10)),
+                    color=int(span.get("color", 0)),
+                    flags=int(span.get("flags", 0)),
+                    ascender=float(span.get("ascender", 0.9)),
+                    descender=float(span.get("descender", -0.2)),
+                )
+                styles.append(style)
+                idx = len(styles) - 1
+                for ch in span.get("chars", []):
+                    chars.append(CharInfo(ch["c"], tuple(ch["bbox"]), tuple(ch["origin"]), idx))
+            if chars:
+                lines.append(Line(page=page.number, chars=chars, styles=styles))
+    return lines
+
+
+def merge_visual_lines(lines: list[Line]) -> list[Line]:
+    """Join fragments that sit on the same baseline and are close together.
+
+    Many PDF generators emit each word (or even glyph run) as a separate line
+    object. Merging them lets a search for "ABC Company B.V." succeed while still
+    keeping separate table columns apart.
+    """
+    if not lines:
+        return []
+    items = sorted(lines, key=lambda ln: (round(ln.chars[0].origin[1], 1), ln.chars[0].bbox[0]))
+    groups: list[list[Line]] = []
+    for ln in items:
+        base = ln.chars[0].origin[1]
+        size = ln.styles[0].size if ln.styles else 10
+        for grp in groups:
+            g_base = grp[0].chars[0].origin[1]
+            if abs(g_base - base) <= max(1.0, 0.25 * size):
+                grp.append(ln)
+                break
+        else:
+            groups.append([ln])
+
+    merged: list[Line] = []
+    for grp in groups:
+        grp.sort(key=lambda ln: ln.bbox[0])
+        current: Line | None = None
+        for ln in grp:
+            if current is None:
+                current = Line(page=ln.page, chars=list(ln.chars), styles=list(ln.styles), source=ln.source,
+                               confidence=ln.confidence)
+                continue
+            size = max(s.size for s in current.styles) if current.styles else 10
+            gap = ln.bbox[0] - current.bbox[2]
+            if gap > 2.5 * size:  # different column
+                merged.append(current)
+                current = Line(page=ln.page, chars=list(ln.chars), styles=list(ln.styles), source=ln.source,
+                               confidence=ln.confidence)
+                continue
+            offset = len(current.styles)
+            if gap > 0.15 * size and not current.text.endswith(" ") and not ln.text.startswith(" "):
+                last = current.chars[-1]
+                current.chars.append(
+                    CharInfo(" ", (last.bbox[2], last.bbox[1], ln.bbox[0], last.bbox[3]),
+                             (last.bbox[2], last.origin[1]), last.style)
+                )
+            current.styles.extend(ln.styles)
+            current.chars.extend(CharInfo(c.c, c.bbox, c.origin, c.style + offset) for c in ln.chars)
+        if current is not None:
+            merged.append(current)
+    merged.sort(key=lambda ln: (round(ln.bbox[1], 0), ln.bbox[0]))
+    return merged
+
+
+def ocr_words_to_lines(page_no: int, words: list[dict[str, Any]]) -> list[Line]:
+    """Convert OCR words ({text, bbox, conf, line_key}) into Line objects."""
+    by_line: dict[Any, list[dict[str, Any]]] = {}
+    for w in words:
+        by_line.setdefault(w["line_key"], []).append(w)
+    # split tesseract lines at large horizontal gaps (separate columns)
+    segments: list[list[dict[str, Any]]] = []
+    for _, ws in by_line.items():
+        ws.sort(key=lambda w: w["bbox"][0])
+        seg = [ws[0]]
+        for prev, cur in zip(ws, ws[1:]):
+            h = max(prev["bbox"][3] - prev["bbox"][1], 4)
+            if cur["bbox"][0] - prev["bbox"][2] > 2.5 * h:
+                segments.append(seg)
+                seg = []
+            seg.append(cur)
+        segments.append(seg)
+    lines: list[Line] = []
+    for ws in segments:
+        heights = [w["bbox"][3] - w["bbox"][1] for w in ws]
+        size = max(6.0, sorted(heights)[len(heights) // 2] * 0.85)
+        style = TextStyle(font="Helvetica", size=size, color=0, flags=0)
+        chars: list[CharInfo] = []
+        for i, w in enumerate(ws):
+            x0, y0, x1, y1 = w["bbox"]
+            txt = w["text"]
+            step = (x1 - x0) / max(1, len(txt))
+            baseline = y1 - (y1 - y0) * 0.18
+            for j, c in enumerate(txt):
+                cb = (x0 + j * step, y0, x0 + (j + 1) * step, y1)
+                chars.append(CharInfo(c, cb, (cb[0], baseline), 0))
+            if i < len(ws) - 1:
+                nx0 = ws[i + 1]["bbox"][0]
+                chars.append(CharInfo(" ", (x1, y0, nx0, y1), (x1, baseline), 0))
+        confs = [w["conf"] for w in ws if w.get("conf") is not None and w["conf"] >= 0]
+        lines.append(
+            Line(page=page_no, chars=chars, styles=[style], source="ocr",
+                 confidence=round(sum(confs) / len(confs), 1) if confs else None)
+        )
+    lines.sort(key=lambda ln: (round(ln.bbox[1], 0), ln.bbox[0]))
+    return lines
+
+
+def extract_lines(doc: pymupdf.Document, ocr: dict[int, list[dict[str, Any]]] | None = None) -> list[Line]:
+    """Return visual lines for every page. OCR words are used for pages without text."""
+    result: list[Line] = []
+    for page in doc:
+        lines = merge_visual_lines(_raw_lines(page))
+        if not lines and ocr and page.number in ocr:
+            lines = ocr_words_to_lines(page.number, ocr[page.number])
+        result.extend(lines)
+    return result
+
+
+def lines_as_dicts(lines: list[Line]) -> list[dict[str, Any]]:
+    out = []
+    for i, ln in enumerate(lines):
+        style = ln.styles[ln.chars[0].style] if ln.chars and ln.styles else None
+        out.append(
+            {
+                "index": i,
+                "page": ln.page,
+                "text": ln.text.strip(),
+                "bbox": [round(v, 2) for v in ln.bbox],
+                "style": style.to_dict() if style else None,
+                "source": ln.source,
+                "confidence": ln.confidence,
+            }
+        )
+    return out
+
+
+# --------------------------------------------------------------------------------------
+# Searching
+# --------------------------------------------------------------------------------------
+
+
+def build_pattern(find: str, case_sensitive: bool = False, whole_word: bool = False) -> re.Pattern[str]:
+    parts = [re.escape(p) for p in find.strip().split()]
+    body = r"\s+".join(parts) if parts else re.escape(find)
+    if whole_word:
+        body = rf"(?<![\w]){body}(?![\w])"
+    return re.compile(body, 0 if case_sensitive else re.IGNORECASE)
+
+
+def _match_from_span(line: Line, start: int, end: int, page_width: float,
+                     page_lines: list[Line] | None = None) -> Match:
+    chars = line.chars[start:end]
+    visible = [c for c in chars if not c.c.isspace()] or chars
+    rect = _union(c.bbox for c in visible)
+    first = visible[0]
+    style = line.styles[first.style] if line.styles else TextStyle("Helvetica", 10, 0, 0)
+    style_ids = {c.style for c in visible}
+    mixed = len({(line.styles[i].font, round(line.styles[i].size, 1)) for i in style_ids}) > 1 if line.styles else False
+
+    prev_char = line.chars[start - 1].c if start > 0 else ""
+    next_char = line.chars[end].c if end < len(line.chars) else ""
+    partial = (prev_char.isalnum() and visible[0].c.isalnum()) or (next_char.isalnum() and visible[-1].c.isalnum())
+
+    # horizontal room available for replacement text
+    left_neighbors = [c for c in line.chars[:start] if not c.c.isspace()]
+    right_neighbors = [c for c in line.chars[end:] if not c.c.isspace()]
+    min_x = left_neighbors[-1].bbox[2] + 1 if left_neighbors else 18.0
+    max_x = right_neighbors[0].bbox[0] - 1 if right_neighbors else page_width - 18.0
+    # other text in the same vertical band (e.g. a separate column) also limits the room
+    for other in page_lines or []:
+        if other is line:
+            continue
+        ob = other.bbox
+        if ob[3] <= rect[1] + 0.5 or ob[1] >= rect[3] - 0.5:
+            continue
+        if ob[0] >= rect[2] - 0.5:
+            max_x = min(max_x, ob[0] - 2)
+        elif ob[2] <= rect[0] + 0.5:
+            min_x = max(min_x, ob[2] + 2)
+    text = "".join(c.c for c in chars)
+    ctx_start = max(0, start - 30)
+    ctx_end = min(len(line.chars), end + 30)
+    context = line.text[ctx_start:start] + "[[" + text + "]]" + line.text[end:ctx_end]
+    return Match(
+        page=line.page,
+        rect=[round(v, 3) for v in rect],
+        text=text,
+        context=context.strip(),
+        style=style.to_dict(),
+        origin=[round(first.origin[0], 3), round(first.origin[1], 3)],
+        min_x=round(min_x, 2),
+        max_x=round(max_x, 2),
+        line_text=line.text.strip(),
+        line_bbox=[round(v, 2) for v in line.bbox],
+        is_partial_word=partial,
+        mixed_styles=mixed,
+        numeric=is_numeric_text(text),
+        at_segment_end=not right_neighbors,
+        source=line.source,
+        confidence=line.confidence,
+    )
+
+
+def find_matches(
+    doc: pymupdf.Document,
+    find: str,
+    *,
+    case_sensitive: bool = False,
+    whole_word: bool = False,
+    lines: list[Line] | None = None,
+) -> list[Match]:
+    if not find or not find.strip():
+        return []
+    pattern = build_pattern(find, case_sensitive, whole_word)
+    lines = lines if lines is not None else extract_lines(doc)
+    widths = {p.number: p.rect.width for p in doc}
+    by_page: dict[int, list[Line]] = {}
+    for line in lines:
+        by_page.setdefault(line.page, []).append(line)
+    matches: list[Match] = []
+    for line in lines:
+        for m in pattern.finditer(line.text):
+            if m.end() <= m.start():
+                continue
+            matches.append(_match_from_span(line, m.start(), m.end(), widths.get(line.page, 595),
+                                            by_page.get(line.page)))
+    return matches
+
+
+def text_in_rect(doc: pymupdf.Document, page_no: int, rect: list[float],
+                 lines: list[Line] | None = None) -> dict[str, Any]:
+    """Return text and style information found inside a manually selected rectangle."""
+    page = doc[page_no]
+    r = pymupdf.Rect(rect)
+    lines = lines if lines is not None else extract_lines(doc)
+    selected: list[CharInfo] = []
+    style: TextStyle | None = None
+    for ln in lines:
+        if ln.page != page_no:
+            continue
+        for ch in ln.chars:
+            cx = (ch.bbox[0] + ch.bbox[2]) / 2
+            cy = (ch.bbox[1] + ch.bbox[3]) / 2
+            if r.contains(pymupdf.Point(cx, cy)):
+                selected.append(ch)
+                if style is None and not ch.c.isspace() and ln.styles:
+                    style = ln.styles[ch.style]
+    text = "".join(c.c for c in selected).strip()
+    if not text:
+        text = page.get_textbox(r).strip()
+    visible = [c for c in selected if not c.c.isspace()]
+    tight = list(_union(c.bbox for c in visible)) if visible else list(r)
+    origin = [visible[0].origin[0], visible[0].origin[1]] if visible else [r.x0, r.y1 - r.height * 0.2]
+    if style is None:
+        style = TextStyle("Helvetica", max(6.0, min(14.0, r.height * 0.75)), 0, 0)
+    return {
+        "text": text,
+        "rect": [round(v, 3) for v in tight],
+        "origin": [round(v, 3) for v in origin],
+        "style": style.to_dict(),
+        "has_text": bool(visible),
+    }
+
+
+# --------------------------------------------------------------------------------------
+# Change helpers
+# --------------------------------------------------------------------------------------
+
+
+def new_change_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def change_from_match(match: Match, new_text: str, *, source: str, **extra: Any) -> dict[str, Any]:
+    warnings: list[str] = []
+    if match.is_partial_word:
+        warnings.append("Match is part of a larger word.")
+    if match.mixed_styles:
+        warnings.append("Match spans text with different fonts or sizes.")
+    if match.source == "ocr":
+        conf = f" (confidence {match.confidence:.0f}%)" if match.confidence is not None else ""
+        warnings.append(f"Text was recognised with OCR{conf}; please verify.")
+    change = {
+        "id": new_change_id(),
+        "page": match.page,
+        "rect": match.rect,
+        "original_text": match.text,
+        "new_text": new_text,
+        "mode": "overlay" if match.source == "ocr" else "auto",
+        "align": "auto",
+        "font_size": None,
+        "dx": 0.0,
+        "dy": 0.0,
+        "style": match.style,
+        "origin": match.origin,
+        "min_x": match.min_x,
+        "max_x": match.max_x,
+        "numeric": match.numeric,
+        "at_segment_end": match.at_segment_end,
+        "context": match.context,
+        "source": source,
+        "ocr": match.source == "ocr",
+        "confidence": match.confidence,
+        "status": "pending",
+        "warnings": warnings,
+        "needs_review": bool(warnings),
+    }
+    change.update(extra)
+    return change
+
+
+# --------------------------------------------------------------------------------------
+# Fonts
+# --------------------------------------------------------------------------------------
+
+_BASE14 = {
+    # (serif, mono, bold, italic) -> base14 code
+    (False, False, False, False): "helv",
+    (False, False, True, False): "hebo",
+    (False, False, False, True): "heit",
+    (False, False, True, True): "hebi",
+    (True, False, False, False): "tiro",
+    (True, False, True, False): "tibo",
+    (True, False, False, True): "tiit",
+    (True, False, True, True): "tibi",
+    (False, True, False, False): "cour",
+    (False, True, True, False): "cobo",
+    (False, True, False, True): "coit",
+    (False, True, True, True): "cobi",
+}
+
+
+def _style_from_dict(d: dict[str, Any] | None) -> TextStyle:
+    d = d or {}
+    return TextStyle(font=d.get("font", "Helvetica"), size=float(d.get("size", 10)),
+                     color=int(d.get("color", 0)), flags=int(d.get("flags", 0)))
+
+
+def _base14_for(style: TextStyle) -> str:
+    return _BASE14[(style.serif and not style.mono, style.mono, style.bold, style.italic)]
+
+
+_FAMILIES = {
+    "helv": ("helvetica", "arial", "nimbussans", "liberationsans", "arimo", "swiss"),
+    "tiro": ("times", "nimbusroman", "liberationserif", "tinos"),
+    "cour": ("courier", "nimbusmono", "liberationmono", "cousine"),
+}
+
+
+def _same_family(original: str, base14: str) -> bool:
+    name = re.sub(r"[^a-z]", "", original.split("+", 1)[-1].lower())
+    family = {"he": "helv", "ti": "tiro", "co": "cour"}[base14[:2]]
+    return any(name.startswith(k) for k in _FAMILIES[family])
+
+
+def _supports_latin(text: str) -> bool:
+    try:
+        text.encode("cp1252")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+class FontResolver:
+    """Find the best font for replacement text on a page.
+
+    Preference order: the original embedded font (only if every glyph needed is
+    present) -> a matching standard (Base14) font -> a Unicode fallback font.
+    """
+
+    def __init__(self, doc: pymupdf.Document):
+        self.doc = doc
+        self._embedded: dict[int, dict[str, Any]] = {}
+
+    def _embedded_fonts(self, page: pymupdf.Page) -> dict[str, Any]:
+        if page.number in self._embedded:
+            return self._embedded[page.number]
+        found: dict[str, Any] = {}
+        for xref, ext, _type, basefont, _name, _enc, *_ in page.get_fonts(full=True):
+            if ext in ("n/a", "") or not basefont:
+                continue
+            try:
+                _, _, _, buf = self.doc.extract_font(xref)
+                if not buf:
+                    continue
+                font = pymupdf.Font(fontbuffer=buf)
+                found[basefont] = {"font": font, "buffer": buf}
+                found[basefont.split("+", 1)[-1]] = found[basefont]
+            except Exception:
+                continue
+        self._embedded[page.number] = found
+        return found
+
+    def resolve(self, page: pymupdf.Page, style: TextStyle, text: str) -> dict[str, Any]:
+        """Return {fontname, font(Font), buffer|None, substituted(bool), note}"""
+        emb = self._embedded_fonts(page)
+        key = style.font if style.font in emb else style.font.split("+", 1)[-1]
+        if key in emb:
+            font: pymupdf.Font = emb[key]["font"]
+            try:
+                if all(c.isspace() or font.has_glyph(ord(c)) for c in text):
+                    safe = re.sub(r"[^A-Za-z0-9]", "", key)[:20] or "F"
+                    return {"fontname": f"R{safe}", "font": font, "buffer": emb[key]["buffer"],
+                            "substituted": False, "note": None}
+            except Exception:
+                pass
+        code = _base14_for(style)
+        base = pymupdf.Font(code)
+        if all(c.isspace() or base.has_glyph(ord(c)) for c in text):
+            same = _same_family(style.font, code)
+            note = None if same else (
+                f"Original font '{style.font.split('+', 1)[-1]}' is not available; "
+                f"substituted the similar standard font '{base.name}'.")
+            return {"fontname": code, "font": base, "buffer": None, "substituted": not same, "note": note}
+        # Unicode fallback (e.g. characters outside Windows-1252)
+        font = pymupdf.Font("cjk")
+        return {"fontname": "fallbackU", "font": font, "buffer": font.buffer, "substituted": True,
+                "note": "Replacement contains characters outside the standard font set; a Unicode fallback font was used."}
+
+
+# --------------------------------------------------------------------------------------
+# Applying changes
+# --------------------------------------------------------------------------------------
+
+
+def _sample_background(page: pymupdf.Page, rect: pymupdf.Rect) -> tuple[float, float, float]:
+    """Return the dominant colour in a ring just outside ``rect``."""
+    try:
+        clip = pymupdf.Rect(rect.x0 - 3, rect.y0 - 3, rect.x1 + 3, rect.y1 + 3) & page.rect
+        pix = page.get_pixmap(clip=clip, matrix=pymupdf.Matrix(2, 2), alpha=False, annots=False)
+        counts: Counter[tuple[int, int, int]] = Counter()
+        w, h, n = pix.width, pix.height, pix.n
+        samples = pix.samples
+        ring = 3
+        for y in range(h):
+            for x in range(w):
+                if ring <= x < w - ring and ring <= y < h - ring:
+                    continue
+                i = (y * w + x) * n
+                counts[(samples[i], samples[i + 1], samples[i + 2])] += 1
+        if counts:
+            (r, g, b), _ = counts.most_common(1)[0]
+            return (r / 255, g / 255, b / 255)
+    except Exception:
+        pass
+    return (1.0, 1.0, 1.0)
+
+
+def _page_words(page: pymupdf.Page) -> list[tuple[str, tuple[float, float, float, float]]]:
+    return [(w[4], (w[0], w[1], w[2], w[3])) for w in page.get_text("words")]
+
+
+def _verify_page(before: list, after: list, protected: list[list[float]]) -> tuple[list[str], list[str]]:
+    """Compare words outside the edited areas. Returns (missing, unexpected)."""
+
+    def outside(words):
+        res = Counter()
+        for text, bbox in words:
+            if any(_intersects(bbox, p, pad=0.5) for p in protected):
+                continue
+            res[(text, round(bbox[0]), round(bbox[1]))] += 1
+        return res
+
+    b = outside(before)
+    a = outside(after)
+    missing = [k[0] for k in (b - a).elements()]
+    unexpected = [k[0] for k in (a - b).elements()]
+    return missing, unexpected
+
+
+def _plan_text(change: dict[str, Any], resolver: FontResolver, page: pymupdf.Page,
+               min_font_scale: float) -> dict[str, Any]:
+    style = _style_from_dict(change.get("style"))
+    rect = pymupdf.Rect(change["rect"])
+    new_text = change.get("new_text", "")
+    font_info = resolver.resolve(page, style, new_text)
+    size = float(change.get("font_size") or style.size or 10)
+    font: pymupdf.Font = font_info["font"]
+    warnings: list[str] = []
+    if font_info["note"]:
+        warnings.append(font_info["note"])
+
+    align = change.get("align") or "auto"
+    if align == "auto":
+        align = "right" if change.get("numeric") and change.get("at_segment_end") else "left"
+
+    width = font.text_length(new_text, fontsize=size)
+    min_x = float(change.get("min_x", rect.x0 - 50))
+    max_x = float(change.get("max_x", page.rect.width - 18))
+    if align == "right":
+        available = rect.x1 - max(min_x, 18.0)
+    elif align == "center":
+        half = min(rect.x0 + rect.width / 2 - min_x, max_x - (rect.x0 + rect.width / 2))
+        available = 2 * half
+    else:
+        available = max_x - rect.x0
+    available = max(available, rect.width)
+
+    overflow = False
+    if width > available and not change.get("font_size"):
+        scale = available / width
+        if scale >= min_font_scale:
+            size = size * scale
+            width = font.text_length(new_text, fontsize=size)
+            warnings.append(f"Font size reduced to {size:.1f}pt so the replacement fits the available space.")
+        else:
+            size = size * min_font_scale
+            width = font.text_length(new_text, fontsize=size)
+            warnings.append("Replacement text is longer than the available space and may overlap nearby content.")
+            overflow = True
+    if align == "right":
+        x = rect.x1 - width
+    elif align == "center":
+        x = rect.x0 + (rect.width - width) / 2
+    else:
+        x = rect.x0
+    origin = change.get("origin") or [rect.x0, rect.y1 - rect.height * 0.2]
+    x += float(change.get("dx") or 0)
+    y = float(origin[1]) + float(change.get("dy") or 0)
+    color = change.get("color")
+    rgb = tuple(color) if isinstance(color, (list, tuple)) else int_to_rgb(style.color)
+    asc = font.ascender if font.ascender else 0.9
+    desc = font.descender if font.descender else -0.2
+    inserted = [x, y - asc * size, x + width, y - desc * size]
+    return {
+        "font_info": font_info,
+        "size": size,
+        "x": x,
+        "y": y,
+        "rgb": rgb,
+        "inserted": inserted,
+        "warnings": warnings,
+        "overflow": overflow,
+    }
+
+
+def _apply_page(
+    doc: pymupdf.Document,
+    page_no: int,
+    changes: list[dict[str, Any]],
+    resolver: FontResolver,
+    force_overlay: bool,
+    min_font_scale: float,
+) -> dict[str, ChangeResult]:
+    page = doc[page_no]
+    results: dict[str, ChangeResult] = {}
+    plans: dict[str, dict[str, Any]] = {}
+    native: list[dict[str, Any]] = []
+    overlay: list[dict[str, Any]] = []
+
+    for ch in changes:
+        mode = ch.get("mode") or "auto"
+        if force_overlay or mode == "overlay" or ch.get("ocr"):
+            overlay.append(ch)
+        else:
+            native.append(ch)
+
+    # backgrounds must be sampled before anything is changed
+    backgrounds = {ch["id"]: _sample_background(page, pymupdf.Rect(ch["rect"])) for ch in overlay}
+
+    if native:
+        for ch in native:
+            r = pymupdf.Rect(ch["rect"])
+            # inset vertically to avoid touching glyphs on adjacent lines
+            inset = min(r.height * 0.2, 2.0)
+            page.add_redact_annot(pymupdf.Rect(r.x0 + 0.2, r.y0 + inset, r.x1 - 0.2, r.y1 - inset), fill=False,
+                                  cross_out=False)
+        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                              text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+
+    for ch in overlay:
+        r = pymupdf.Rect(ch["rect"])
+        cover = pymupdf.Rect(r.x0 - 0.8, r.y0 - 0.5, r.x1 + 0.8, r.y1 + 0.5)
+        page.draw_rect(cover, color=None, fill=backgrounds[ch["id"]], overlay=True)
+
+    for ch in native + overlay:
+        res = ChangeResult(id=ch["id"], applied=False)
+        try:
+            plan = _plan_text(ch, resolver, page, min_font_scale)
+            plans[ch["id"]] = plan
+            fi = plan["font_info"]
+            if ch.get("new_text"):
+                writer = pymupdf.TextWriter(page.rect)
+                writer.append((plan["x"], plan["y"]), ch["new_text"], font=fi["font"], fontsize=plan["size"])
+                writer.write_text(page, color=plan["rgb"])
+            res.applied = True
+            res.mode_used = "overlay" if ch in overlay else "native"
+            res.font_used = fi["font"].name
+            res.font_substituted = fi["substituted"]
+            res.final_size = round(plan["size"], 2)
+            res.inserted_rect = [round(v, 2) for v in plan["inserted"]]
+            res.warnings.extend(plan["warnings"])
+            res.overflow = plan["overflow"]
+        except Exception as exc:
+            res.error = str(exc)
+            res.warnings.append(f"Could not apply change: {exc}")
+        results[ch["id"]] = res
+    return results
+
+
+def apply_changes(
+    data: bytes,
+    changes: list[dict[str, Any]],
+    *,
+    min_font_scale: float = 0.75,
+) -> tuple[bytes, list[ChangeResult]]:
+    """Apply change specifications to a PDF and return (new_pdf_bytes, results).
+
+    The input bytes are never modified. Rejected changes are ignored.
+    """
+    active = [c for c in changes if c.get("status") != "rejected"]
+    pristine = open_pdf(data)
+    work = open_pdf(data)
+    resolver = FontResolver(work)
+    all_results: dict[str, ChangeResult] = {}
+
+    by_page: dict[int, list[dict[str, Any]]] = {}
+    for ch in active:
+        by_page.setdefault(int(ch["page"]), []).append(ch)
+
+    for page_no, page_changes in sorted(by_page.items()):
+        if page_no < 0 or page_no >= work.page_count:
+            for ch in page_changes:
+                all_results[ch["id"]] = ChangeResult(id=ch["id"], applied=False, error="Page does not exist.")
+            continue
+        protected = [list(c["rect"]) for c in page_changes]
+        before = _page_words(pristine[page_no])
+        results = _apply_page(work, page_no, page_changes, resolver, False, min_font_scale)
+        protected += [r.inserted_rect for r in results.values() if r.inserted_rect]
+        missing, unexpected = _verify_page(before, _page_words(work[page_no]), protected)
+
+        has_native = any(r.mode_used == "native" for r in results.values())
+        if missing and has_native:
+            # Restore the page and fall back to overlay editing for this page.
+            work.delete_page(page_no)
+            work.insert_pdf(pristine, from_page=page_no, to_page=page_no, start_at=page_no)
+            resolver._embedded.pop(page_no, None)
+            results = _apply_page(work, page_no, page_changes, resolver, True, min_font_scale)
+            protected = [list(c["rect"]) for c in page_changes] + [
+                r.inserted_rect for r in results.values() if r.inserted_rect
+            ]
+            missing, unexpected = _verify_page(before, _page_words(work[page_no]), protected)
+            for r in results.values():
+                r.warnings.append("Native replacement affected nearby text, so overlay editing was used instead.")
+
+        if missing or unexpected:
+            detail = ", ".join(sorted(set(missing + unexpected))[:8])
+            for r in results.values():
+                r.verified = False
+                r.warnings.append(f"Unrelated text on page {page_no + 1} may have changed ({detail}). Review manually.")
+
+        # Confirm the replacement text is readable where it was inserted (native mode).
+        for ch in page_changes:
+            r = results.get(ch["id"])
+            if not r or not r.applied or not ch.get("new_text") or r.mode_used != "native":
+                continue
+            area = pymupdf.Rect(r.inserted_rect) + (-1, -1, 1, 1)
+            found = work[page_no].get_textbox(area)
+            if re.sub(r"\s", "", ch["new_text"]) not in re.sub(r"\s", "", found):
+                r.verified = False
+                r.warnings.append("The replacement text could not be read back from the PDF. Review manually.")
+        for r in results.values():
+            r.requires_review = bool(r.error or not r.verified or r.overflow)
+        all_results.update(results)
+
+    out = io.BytesIO()
+    work.save(out, garbage=3, deflate=True)
+    pristine.close()
+    work.close()
+    ordered = [all_results.get(c["id"], ChangeResult(id=c["id"], applied=False, error="Not processed"))
+               for c in active]
+    return out.getvalue(), ordered
+
+
+# --------------------------------------------------------------------------------------
+# Comparison
+# --------------------------------------------------------------------------------------
+
+
+def page_texts(data: bytes) -> list[str]:
+    doc = open_pdf(data)
+    texts = [p.get_text("text") for p in doc]
+    doc.close()
+    return texts
+
+
+def compare_documents(a: bytes, b: bytes) -> list[dict[str, Any]]:
+    """Line-level text diff per page between two PDF versions."""
+    import difflib
+
+    ta, tb = page_texts(a), page_texts(b)
+    result = []
+    for i in range(max(len(ta), len(tb))):
+        la = (ta[i] if i < len(ta) else "").splitlines()
+        lb = (tb[i] if i < len(tb) else "").splitlines()
+        removed, added = [], []
+        for line in difflib.ndiff(la, lb):
+            if line.startswith("- "):
+                removed.append(line[2:])
+            elif line.startswith("+ "):
+                added.append(line[2:])
+        if removed or added:
+            result.append({"page": i, "removed": removed, "added": added})
+    return result

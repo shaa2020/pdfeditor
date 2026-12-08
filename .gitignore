@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+backend/storage/
+backend/.env
+# Node
+node_modules/
+.next/
+frontend/.env.local
+frontend/public/pdf.worker.min.mjs
+# misc
+.env
+*.log
+.DS_Store

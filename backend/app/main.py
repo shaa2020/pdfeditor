@@ -1,0 +1,61 @@
+"""FastAPI application entry point."""
+
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.api.routes import auth, companies, dashboard, documents, jobs, templates
+from app.core.config import get_settings
+from app.services import ocr as ocr_service
+
+logging.basicConfig(level=logging.INFO)
+settings = get_settings()
+
+app = FastAPI(title=settings.app_name, version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    # Cross-site requests with cookies are blocked by SameSite=Lax; additionally require
+    # same-origin for state-changing requests when an Origin header is present.
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        origin = request.headers.get("origin")
+        host = request.headers.get("host", "")
+        if origin and origin not in settings.cors_origins and origin.split("://", 1)[-1] != host:
+            return JSONResponse({"detail": "Cross-origin request rejected."}, status_code=403)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_handler(request: Request, exc: RequestValidationError):
+    errors = []
+    for e in exc.errors():
+        loc = ".".join(str(p) for p in e.get("loc", []) if p not in ("body", "query"))
+        msg = str(e.get("msg", "Invalid value")).removeprefix("Value error, ")
+        errors.append(f"{loc}: {msg}" if loc else msg)
+    return JSONResponse({"detail": "; ".join(errors) or "Invalid request."}, status_code=422)
+
+
+for r in (auth.router, companies.router, documents.router, jobs.router, templates.router, dashboard.router):
+    app.include_router(r)
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "ocr_available": ocr_service.ocr_available(), "task_backend": settings.task_backend,
+            "max_upload_mb": settings.max_upload_mb, "max_batch_files": settings.max_batch_files}

@@ -1,0 +1,303 @@
+"""End-to-end API tests: companies, uploads, single editing, bulk editing, history, downloads, security."""
+
+import io
+import zipfile
+
+import pymupdf
+
+from app.services.samples import make_invoice, make_scanned
+
+
+def upload(client, files, company_id=None, job_id=None, category="auto"):
+    data = {"category": category}
+    if company_id:
+        data["company_id"] = company_id
+    if job_id:
+        data["job_id"] = job_id
+    r = client.post("/api/documents/upload", data=data,
+                    files=[("files", (name, content, "application/pdf")) for name, content in files])
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def make_company(client, name, **extra):
+    r = client.post("/api/companies", json={"name": name, **extra})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_auth_required(client):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    with TestClient(app) as anon:
+        assert anon.get("/api/companies").status_code == 401
+        assert anon.get("/api/auth/status").json()["has_users"] is True
+        # registration is closed after the first (admin) user
+        r = anon.post("/api/auth/register", json={"email": "x@example.com", "password": "Another1pass"})
+        assert r.status_code == 403
+        assert anon.post("/api/auth/login", json={"email": "admin@example.com", "password": "wrong"}).status_code == 401
+
+
+def test_me(client):
+    me = client.get("/api/auth/me").json()
+    assert me["role"] == "admin" and me["email"] == "admin@example.com"
+
+
+def test_company_crud_and_validation(client):
+    c = make_company(client, "Crud Co B.V.", kvk_number="12345678", iban="NL91 ABNA 0417 1643 00", city="Utrecht")
+    assert c["iban"] == "NL91ABNA0417164300"
+    assert client.post("/api/companies", json={"name": "Bad", "iban": "NL00XXXX"}).status_code == 422
+    assert client.post("/api/companies", json={"name": "Bad", "kvk_number": "12"}).status_code == 422
+    assert client.post("/api/companies", json={"name": "crud co b.v."}).status_code == 409
+    r = client.put(f"/api/companies/{c['id']}", json={"name": "Crud Company B.V.", "city": "Amsterdam"})
+    assert r.status_code == 200 and r.json()["city"] == "Amsterdam"
+    assert any(x["id"] == c["id"] for x in client.get("/api/companies", params={"q": "crud"}).json())
+    assert client.delete(f"/api/companies/{c['id']}", params={"confirm_name": "wrong"}).status_code == 400
+    assert client.delete(f"/api/companies/{c['id']}", params={"confirm_name": "Crud Company B.V."}).status_code == 200
+    assert client.get(f"/api/companies/{c['id']}").status_code == 404
+
+
+def test_upload_validation(client):
+    res = upload(client, [("notes.pdf", b"hello world"), ("image.png", b"\x89PNG....")])
+    assert not res[0]["ok"] and "PDF" in res[0]["error"]
+    assert not res[1]["ok"]
+    # PDF with JavaScript is rejected
+    doc = pymupdf.open()
+    doc.new_page()
+    doc.set_xml_metadata("")
+    xref = doc.get_new_xref()
+    doc.update_object(xref, "<< /Type /Action /S /JavaScript /JS (app.alert(1)) >>")
+    doc.xref_set_key(doc.pdf_catalog(), "OpenAction", f"{xref} 0 R")
+    js = doc.tobytes()
+    res = upload(client, [("js.pdf", js)])
+    assert not res[0]["ok"] and "JavaScript" in res[0]["error"]
+
+
+def test_upload_and_detect(client):
+    company = make_company(client, "ABC Company B.V.", vat_number="NL123456789B01")
+    res = upload(client, [("invoice1.pdf", make_invoice())], company_id=company["id"])
+    assert res[0]["ok"], res
+    doc = res[0]["document"]
+    assert doc["company_id"] == company["id"]
+    assert doc["invoice_number"] == "INV-2026-001"
+    assert doc["category"] == "sales_invoice"
+    assert (doc["folder_year"], doc["folder_month"]) == (2026, 1)  # filed under invoice date
+    detail = client.get(f"/api/documents/{doc['id']}").json()
+    assert detail["field_summary"]["total"] == "€ 605.00"
+    assert not [v for v in detail["validation"] if v["severity"] == "error"]
+    r = client.get(f"/api/documents/{doc['id']}/file")
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
+    assert r.content.startswith(b"%PDF")
+    tree = client.get(f"/api/companies/{company['id']}/tree").json()
+    assert tree[0]["year"] == 2026 and tree[0]["months"][0]["month"] == 1
+    listed = client.get("/api/documents", params={"q": "INV-2026-001"}).json()
+    assert listed["total"] >= 1
+
+
+def test_single_editor_flow(client):
+    company = make_company(client, "Single Co B.V.")
+    doc = upload(client, [("single.pdf", make_invoice(company="Single Co B.V."))], company["id"])[0]["document"]
+    job = client.post("/api/jobs", json={"kind": "single", "document_ids": [doc["id"]]}).json()
+    item = job["items"][0]
+    base = f"/api/jobs/{job['id']}/items/{item['id']}"
+
+    fields = client.get(f"{base}/fields").json()
+    inv = next(f for f in fields if f["field_type"] == "invoice_number")
+    r = client.post(f"{base}/changes/field", json={"field_id": inv["id"], "new_value": "INV-2026-777"})
+    assert r.status_code == 200
+    r = client.post(f"{base}/changes/find-replace", json={"find": "Jansen Retail B.V.", "replace": "Bakker B.V."})
+    assert r.status_code == 200
+    changes = r.json()["changes"]
+    assert len(changes) == 2 and all(c["status"] == "pending" for c in changes)
+    assert client.post(f"{base}/changes/find-replace", json={"find": "does not exist"}).status_code == 404
+
+    # preview contains both pending changes
+    prev = client.get(f"{base}/preview")
+    assert prev.status_code == 200
+    text = pymupdf.open(stream=prev.content, filetype="pdf")[0].get_text()
+    assert "INV-2026-777" in text and "Bakker B.V." in text
+
+    # cannot commit while changes are pending
+    assert client.post(f"{base}/commit").status_code == 400
+    # approve the first, reject the second
+    client.patch(f"{base}/changes/{changes[0]['id']}", json={"status": "approved"})
+    client.patch(f"{base}/changes/{changes[1]['id']}", json={"status": "rejected"})
+    r = client.post(f"{base}/commit")
+    assert r.status_code == 200, r.text
+
+    detail = client.get(f"/api/documents/{doc['id']}").json()
+    assert detail["is_edited"] and len(detail["versions"]) == 2
+    edited = client.get(f"/api/documents/{doc['id']}/file").content
+    etext = pymupdf.open(stream=edited, filetype="pdf")[0].get_text()
+    assert "INV-2026-777" in etext and "Jansen Retail B.V." in etext and "Bakker" not in etext
+    original = client.get(f"/api/documents/{doc['id']}/file", params={"which": "original"}).content
+    assert "INV-2026-001" in pymupdf.open(stream=original, filetype="pdf")[0].get_text()
+
+    # compare + restore
+    v1, v2 = detail["versions"][0]["id"], detail["versions"][1]["id"]
+    cmp = client.get(f"/api/documents/{doc['id']}/compare", params={"a": v1, "b": v2}).json()
+    assert any("INV-2026-777" in "".join(p["added"]) for p in cmp["pages"])
+    r = client.post(f"/api/documents/{doc['id']}/versions/{v1}/restore")
+    assert r.status_code == 200 and len(r.json()["versions"]) == 3
+    restored = client.get(f"/api/documents/{doc['id']}/file").content
+    assert "INV-2026-001" in pymupdf.open(stream=restored, filetype="pdf")[0].get_text()
+
+
+def test_region_change(client):
+    doc = upload(client, [("region.pdf", make_invoice())])[0]["document"]
+    job = client.post("/api/jobs", json={"kind": "single", "document_ids": [doc["id"]]}).json()
+    base = f"/api/jobs/{job['id']}/items/{job['items'][0]['id']}"
+    text = client.get(f"/api/documents/{doc['id']}/text").json()
+    line = next(l for l in text["lines"] if l["text"] == "PO-7781")
+    b = line["bbox"]
+    r = client.post(f"{base}/changes/region", json={"page": 0, "rect": [b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1],
+                                                    "new_text": "PO-9999"})
+    assert r.status_code == 200
+    change = r.json()["changes"][0]
+    assert change["original_text"] == "PO-7781"
+    client.post(f"{base}/changes/decide", json={"status": "approved"})
+    assert client.post(f"{base}/commit").status_code == 200
+
+
+def test_bulk_flow_and_zip(client):
+    company = make_company(client, "Bulk Old B.V.")
+    other = make_company(client, "Other Co B.V.")
+    job = client.post("/api/jobs", json={"kind": "bulk", "name": "Rename supplier",
+                                         "company_id": company["id"]}).json()
+    files = [(f"bulk_{i}.pdf", make_invoice(company="Bulk Old B.V.", invoice_number=f"INV-2026-{i:03d}"))
+             for i in range(1, 6)]
+    files.append(("broken.pdf", b"%PDF-1.4 broken"))
+    res = upload(client, files, company_id=company["id"], job_id=job["id"])
+    assert sum(r["ok"] for r in res) == 5 and not res[-1]["ok"]
+
+    # documents of another company cannot be added to this batch
+    other_doc = upload(client, [("other.pdf", make_invoice())], company_id=other["id"])[0]["document"]
+    assert client.post(f"/api/jobs/{job['id']}/documents", json={"ids": [other_doc["id"]]}).status_code == 400
+
+    rules = [
+        {"find": "Bulk Old B.V.", "replace": "Bulk New B.V.", "whole_word": True},
+        {"find": "€ 605.00", "replace": "€ 999.00"},  # financial -> requires review
+        {"find": "never matches", "replace": "x", "enabled": False},
+    ]
+    r = client.put(f"/api/jobs/{job['id']}/rules", json=rules)
+    assert r.status_code == 200 and len(r.json()["rules"]) == 3
+    detail = client.post(f"/api/jobs/{job['id']}/preview").json()
+    assert all(i["status"] == "requires_review" for i in detail["items"])
+    item0 = detail["items"][0]
+    flagged = [c for c in item0["changes"] if c["status"] == "pending"]
+    assert flagged and all("financial" in " ".join(c["review_reasons"]).lower() for c in flagged)
+
+    # reject flagged financial changes everywhere except approve them nowhere -> process
+    for it in detail["items"]:
+        client.post(f"/api/jobs/{job['id']}/items/{it['id']}/changes/decide",
+                    json={"status": "rejected", "change_ids": [c["id"] for c in it["changes"]
+                                                                if c["status"] == "pending"]})
+    # deselect one document: it must not be processed
+    client.patch(f"/api/jobs/{job['id']}/items/{detail['items'][4]['id']}", json={"selected": False})
+    r = client.post(f"/api/jobs/{job['id']}/process")
+    assert r.status_code == 200, r.text
+    status = client.get(f"/api/jobs/{job['id']}/status").json()
+    assert status["status"] == "completed", status
+    assert status["counts"]["completed"] == 4 and status["counts"]["total"] == 4
+
+    z = client.get(f"/api/jobs/{job['id']}/download")
+    assert z.status_code == 200
+    names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
+    assert len(names) == 4 and all(n.startswith("BulkOldBV/") for n in names)
+    pdf = zipfile.ZipFile(io.BytesIO(z.content)).read(names[0])
+    text = pymupdf.open(stream=pdf, filetype="pdf")[0].get_text()
+    assert "Bulk New B.V." in text and "€ 605.00" in text
+
+    # company download contains originals and edited versions in separate folders
+    cz = client.get(f"/api/companies/{company['id']}/download", params={"versions": "both"})
+    cnames = zipfile.ZipFile(io.BytesIO(cz.content)).namelist()
+    assert any("/Original PDFs/" in n for n in cnames) and any("/Edited PDFs/" in n for n in cnames)
+    assert len(set(cnames)) == len(cnames)
+    hist = client.get("/api/jobs", params={"kind": "bulk"}).json()
+    assert hist["total"] >= 1
+
+
+def test_bulk_failure_isolated_and_retry(client):
+    from app.core.database import SessionLocal
+    from app.models import Document
+
+    job = client.post("/api/jobs", json={"kind": "bulk", "name": "Failure test"}).json()
+    res = upload(client, [("f1.pdf", make_invoice()), ("f2.pdf", make_invoice())], job_id=job["id"])
+    client.put(f"/api/jobs/{job['id']}/rules", json=[{"find": "Jansen Retail B.V.", "replace": "Visser B.V."}])
+    detail = client.post(f"/api/jobs/{job['id']}/preview").json()
+    # simulate a missing file for the first document
+    db = SessionLocal()
+    d = db.get(Document, __import__("uuid").UUID(res[0]["document"]["id"]))
+    real_key = d.current_version.storage_key
+    d.current_version.storage_key = "missing/file.pdf"
+    db.commit()
+    client.post(f"/api/jobs/{job['id']}/process")
+    status = client.get(f"/api/jobs/{job['id']}/status").json()
+    assert status["counts"]["failed"] == 1 and status["counts"]["completed"] == 1
+    assert status["status"] == "completed_with_errors"
+    failed = next(i for i in status["items"] if i["status"] == "failed")
+    assert "could not be found" in failed["error"]
+    d.current_version.storage_key = real_key
+    db.commit()
+    db.close()
+    r = client.post(f"/api/jobs/{job['id']}/retry")
+    assert r.status_code == 200
+    assert client.get(f"/api/jobs/{job['id']}/status").json()["counts"]["completed"] == 2
+
+
+def test_move_and_company_separation(client):
+    a = make_company(client, "Sep A B.V.")
+    b = make_company(client, "Sep B B.V.")
+    doc = upload(client, [("sep.pdf", make_invoice())], company_id=a["id"])[0]["document"]
+    assert client.get("/api/documents", params={"company_id": b["id"]}).json()["total"] == 0
+    r = client.post(f"/api/documents/{doc['id']}/move", json={"company_id": b["id"]})
+    assert r.status_code == 200 and r.json()["company_id"] == b["id"]
+    assert client.get("/api/documents", params={"company_id": a["id"]}).json()["total"] == 0
+    assert client.get("/api/documents", params={"company_id": b["id"]}).json()["total"] == 1
+    assert client.get(f"/api/documents/{doc['id']}/file").status_code == 200
+    # rename + delete with confirmation
+    r = client.patch(f"/api/documents/{doc['id']}", json={"filename": "renamed"})
+    assert r.json()["filename"] == "renamed.pdf"
+    assert client.delete(f"/api/documents/{doc['id']}").status_code == 400
+    assert client.delete(f"/api/documents/{doc['id']}", params={"confirm": True}).status_code == 200
+
+
+def test_scanned_upload_runs_ocr(client):
+    res = upload(client, [("scan.pdf", make_scanned(make_invoice()))])
+    doc = client.get(f"/api/documents/{res[0]['document']['id']}").json()
+    assert doc["is_scanned"]
+    from app.services.ocr import ocr_available
+
+    if ocr_available():
+        assert doc["ocr_done"] and doc["ocr_summary"]["words"] > 20
+        assert doc["field_summary"].get("invoice_number") == "INV-2026-001"
+
+
+def test_templates_and_dashboard_and_audit(client):
+    r = client.post("/api/rule-templates", json={"name": "IBAN switch", "rules": [
+        {"find": "NL91ABNA0417164300", "replace": "NL20INGB0001234567"}]})
+    assert r.status_code == 201
+    job = client.post("/api/jobs", json={"kind": "bulk"}).json()
+    r = client.post(f"/api/jobs/{job['id']}/rules/from-template/{r.json()['id']}")
+    assert len(r.json()["rules"]) == 1
+    dash = client.get("/api/dashboard").json()
+    assert dash["stats"]["documents"] > 0 and dash["stats"]["companies"] > 0
+    assert client.get("/api/audit").json()["total"] > 0
+
+
+def test_viewer_cannot_edit(client):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    client.post("/api/auth/users", json={"email": "viewer@example.com", "password": "Viewer12345",
+                                         "role": "viewer"})
+    with TestClient(app) as v:
+        assert v.post("/api/auth/login", json={"email": "viewer@example.com",
+                                               "password": "Viewer12345"}).status_code == 200
+        assert v.get("/api/companies").status_code == 200
+        assert v.post("/api/companies", json={"name": "Nope"}).status_code == 403
+        v.post("/api/auth/logout")
+        assert v.get("/api/companies").status_code == 401
