@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Res
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_company_or_404
+from app.api.deps import get_company_or_404, stream_bytes
 from app.core.database import get_db
 from app.core.security import get_current_user, require_role
 from app.models import Company, Document, User
@@ -226,5 +226,5 @@ def download_company(
     label = doc_service.slug(c.name) + (f"_{year}" if year else "") + (f"_{month:02d}" if month else "")
     audit(db, user, "company.downloaded", "company", c.id, company_id=c.id,
           summary=f"Downloaded {len(entries)} file(s) of {c.name}", request=request, commit=True)
-    return Response(data, media_type="application/zip", headers={
+    return stream_bytes(data, "application/zip", {
         "Content-Disposition": f'attachment; filename="{label}_{versions}.zip"', "Cache-Control": "private, no-store"})

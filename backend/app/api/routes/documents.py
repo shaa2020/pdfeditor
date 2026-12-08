@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import get_company_or_404, get_document_or_404, get_job_or_404, pdf_headers
+from app.api.deps import get_company_or_404, get_document_or_404, get_job_or_404, pdf_headers, stream_bytes
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import get_current_user, require_role
@@ -182,7 +182,7 @@ def download_many(body: IdsIn, request: Request, db: Session = Depends(get_db),
     data = build_zip(entries)
     audit(db, user, "documents.downloaded", "document", None, summary=f"Downloaded {len(entries)} document(s) as ZIP",
           details={"ids": [str(d.id) for d in docs]}, request=request, commit=True)
-    return Response(data, media_type="application/zip", headers={
+    return stream_bytes(data, "application/zip", {
         "Content-Disposition": f'attachment; filename="documents_{body.version}.zip"',
         "Cache-Control": "private, no-store"})
 
@@ -215,8 +215,8 @@ def get_file(
     if download:
         audit(db, user, "document.downloaded", "document", doc.id, company_id=doc.company_id,
               summary=f"Downloaded {doc.filename} (version {version.version_number})", request=request, commit=True)
-    return Response(data, media_type="application/pdf",
-                    headers=pdf_headers(doc_service.download_name(doc, version), inline=not download))
+    return stream_bytes(data, "application/pdf",
+                    pdf_headers(doc_service.download_name(doc, version), inline=not download))
 
 
 @router.patch("/{document_id}", response_model=DocumentOut)

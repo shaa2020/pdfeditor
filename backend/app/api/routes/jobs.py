@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.api.deps import get_company_or_404, get_document_or_404, get_item_or_404, get_job_or_404, pdf_headers
+from app.api.deps import get_company_or_404, get_document_or_404, get_item_or_404, get_job_or_404, pdf_headers, stream_bytes
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import get_current_user, require_role
@@ -370,8 +370,8 @@ def preview_item(job_id: uuid.UUID, item_id: uuid.UUID, approved_only: bool = Fa
     job = get_job_or_404(db, job_id)
     item = get_item_or_404(db, job, item_id)
     data, _results = editing.render_preview(item, include_pending=not approved_only)
-    return Response(data, media_type="application/pdf",
-                    headers=pdf_headers(f"preview_{item.document.filename}", inline=True))
+    return stream_bytes(data, "application/pdf",
+                    pdf_headers(f"preview_{item.document.filename}", inline=True))
 
 
 @router.get("/{job_id}/items/{item_id}/preview-results")
@@ -566,5 +566,5 @@ def download_job(job_id: uuid.UUID, request: Request, db: Session = Depends(get_
     audit(db, user, "job.downloaded", "job", job.id, company_id=job.company_id,
           summary=f"Downloaded {len(entries)} completed document(s) from '{job.name}'", request=request, commit=True)
     safe = doc_service.slug(job.name) or "batch"
-    return Response(data, media_type="application/zip", headers={
+    return stream_bytes(data, "application/zip", {
         "Content-Disposition": f'attachment; filename="{safe}.zip"', "Cache-Control": "private, no-store"})

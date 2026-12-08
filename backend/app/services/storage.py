@@ -18,6 +18,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
 
+from urllib.parse import quote
+
 from app.core.config import get_settings
 
 
@@ -114,9 +116,74 @@ class S3Storage:  # pragma: no cover - requires external service
             return False
 
 
+class SupabaseStorage:  # pragma: no cover - requires external service
+    """Private Supabase Storage bucket, accessed server-side with the service key.
+
+    Files are never made public: the API reads them and streams them to
+    authenticated users only.
+    """
+
+    def __init__(self, url: str, key: str, bucket: str):
+        import httpx
+
+        self.base = url.rstrip("/") + "/storage/v1"
+        self.bucket = bucket
+        headers = {"apikey": key}
+        if key.startswith("eyJ"):  # legacy JWT service_role key
+            headers["Authorization"] = f"Bearer {key}"
+        self.http = httpx.Client(headers=headers, timeout=60)
+        self._bucket_ready = False
+
+    @staticmethod
+    def _check_key(key: str) -> str:
+        if not key or key.startswith("/") or ".." in key.split("/"):
+            raise StorageError("Invalid storage key.")
+        return quote(key, safe="/")
+
+    def _ensure_bucket(self) -> None:
+        if self._bucket_ready:
+            return
+        r = self.http.get(f"{self.base}/bucket/{self.bucket}")
+        if r.status_code != 200:
+            r = self.http.post(f"{self.base}/bucket", json={"id": self.bucket, "name": self.bucket, "public": False})
+            if r.status_code not in (200, 201) and "already exists" not in r.text.lower():
+                raise StorageError(f"Could not create storage bucket: {r.status_code} {r.text[:200]}")
+        self._bucket_ready = True
+
+    def save(self, key: str, data: bytes) -> None:
+        self._ensure_bucket()
+        path = self._check_key(key)
+        content_type = "application/pdf" if key.endswith(".pdf") else "application/octet-stream"
+        r = self.http.post(f"{self.base}/object/{self.bucket}/{path}", content=data,
+                           headers={"content-type": content_type, "x-upsert": "false"})
+        if r.status_code in (400, 409) and "exists" in r.text.lower():
+            raise StorageError("Refusing to overwrite an existing file.")
+        if r.status_code not in (200, 201):
+            raise StorageError(f"Storage upload failed: {r.status_code} {r.text[:200]}")
+
+    def read(self, key: str) -> bytes:
+        r = self.http.get(f"{self.base}/object/{self.bucket}/{self._check_key(key)}")
+        if r.status_code != 200:
+            raise StorageError("File not found in storage.")
+        return r.content
+
+    def delete(self, key: str) -> None:
+        self._check_key(key)
+        self.http.request("DELETE", f"{self.base}/object/{self.bucket}", json={"prefixes": [key]})
+
+    def exists(self, key: str) -> bool:
+        path = self._check_key(key)
+        r = self.http.get(f"{self.base}/object/info/{self.bucket}/{path}")
+        return r.status_code == 200
+
+
 @lru_cache
 def get_storage() -> StorageBackend:
     settings = get_settings()
+    if settings.storage_backend == "supabase":
+        if not (settings.supabase_url and settings.supabase_service_key):
+            raise StorageError("SUPABASE_URL and SUPABASE_SECRET_KEY/SUPABASE_SERVICE_ROLE_KEY are required.")
+        return SupabaseStorage(settings.supabase_url, settings.supabase_service_key, settings.supabase_bucket)
     if settings.storage_backend == "s3":
         return S3Storage(os.environ["S3_BUCKET"], os.environ.get("S3_PREFIX", ""))
     return LocalStorage(settings.storage_root)

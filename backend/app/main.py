@@ -14,6 +14,15 @@ from app.services import ocr as ocr_service
 logging.basicConfig(level=logging.INFO)
 settings = get_settings()
 
+if settings.auto_migrate:
+    # Runs at import so it also works on hosts that skip ASGI lifespan events.
+    from app.core.migrate import upgrade_if_needed
+
+    try:
+        upgrade_if_needed()
+    except Exception:  # keep serving /api/health so the problem is visible
+        logging.getLogger(__name__).exception("Database migration failed")
+
 app = FastAPI(title=settings.app_name, version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json")
 
 app.add_middleware(

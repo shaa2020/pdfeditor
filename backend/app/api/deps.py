@@ -48,3 +48,20 @@ def pdf_headers(filename: str, inline: bool = True) -> dict[str, str]:
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
     }
+
+
+def stream_bytes(data: bytes, media_type: str, headers: dict[str, str] | None = None):
+    """Send a file in chunks.
+
+    Streamed (chunked) responses are not subject to the response-size cap of
+    serverless hosts such as Vercel, so large PDFs and ZIPs still download.
+    """
+    from fastapi.responses import StreamingResponse
+
+    chunk = 256 * 1024
+
+    def gen():
+        for i in range(0, len(data), chunk):
+            yield data[i:i + chunk]
+
+    return StreamingResponse(gen(), media_type=media_type, headers=headers)

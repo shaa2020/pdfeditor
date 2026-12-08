@@ -15,3 +15,5 @@ frontend/public/pdf.worker.min.mjs
 *.log
 .DS_Store
 tsconfig.tsbuildinfo
+.vercel/
+.env*.local

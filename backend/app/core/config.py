@@ -3,11 +3,29 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, model_validator
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 DEFAULT_SECRET = "change-me-in-production"
+
+# Query parameters libpq/psycopg understand; providers sometimes append others
+# (e.g. Supabase's "supa=base-pooler.x") that the driver would reject.
+_PG_PARAMS = {"sslmode", "sslrootcert", "connect_timeout", "application_name", "options", "target_session_attrs"}
+
+
+def normalize_database_url(url: str) -> str:
+    """Accept postgres:// URLs from hosting providers and use the psycopg 3 driver."""
+    if not url or url.startswith("sqlite"):
+        return url
+    parts = urlsplit(url)
+    scheme = parts.scheme
+    if scheme in ("postgres", "postgresql", "postgresql+psycopg2"):
+        scheme = "postgresql+psycopg"
+    query = urlencode([(k, v) for k, v in parse_qsl(parts.query) if k in _PG_PARAMS])
+    return urlunsplit((scheme, parts.netloc, parts.path, query, parts.fragment))
 
 
 class Settings(BaseSettings):
@@ -17,7 +35,11 @@ class Settings(BaseSettings):
     environment: str = "development"
 
     # Database / queue
-    database_url: str = "postgresql+psycopg://pdfapp:pdfapp@localhost:5432/pdfapp"
+    # DATABASE_URL, or POSTGRES_URL as provided by the Vercel/Supabase integration.
+    database_url: str = Field(default="postgresql+psycopg://pdfapp:pdfapp@localhost:5432/pdfapp",
+                              validation_alias=AliasChoices("DATABASE_URL", "POSTGRES_URL"))
+    # Run "alembic upgrade head" when the API starts (used on serverless hosts).
+    auto_migrate: bool = False
     redis_url: str = "redis://localhost:6379/0"
     # "celery" -> jobs are dispatched to Celery workers; "inline" -> processed in a
     # thread pool inside the API process (handy for local development).
@@ -33,6 +55,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _require_real_secret(self):
+        self.database_url = normalize_database_url(self.database_url)
         if self.environment == "production" and (
                 self.secret_key == DEFAULT_SECRET or len(self.secret_key) < 32):
             raise ValueError("SECRET_KEY must be set to a random value of at least 32 characters in production.")
@@ -41,6 +64,11 @@ class Settings(BaseSettings):
     # Storage
     storage_backend: str = "local"
     storage_root: Path = Path("./storage")
+    # STORAGE_BACKEND=supabase: private Supabase Storage bucket via the service key.
+    supabase_url: str | None = None
+    supabase_service_key: str | None = Field(
+        default=None, validation_alias=AliasChoices("SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE_KEY"))
+    supabase_bucket: str = "documents"
 
     # Upload limits
     max_upload_mb: int = 25

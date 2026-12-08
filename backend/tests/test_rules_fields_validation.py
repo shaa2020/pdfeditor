@@ -144,3 +144,12 @@ def test_parse_dates():
     assert parse_date("15 januari 2026").isoformat() == "2026-01-15"
     assert parse_date("January 15, 2026").isoformat() == "2026-01-15"
     assert parse_date("32-01-2026") is None
+
+
+def test_normalize_database_url():
+    from app.core.config import normalize_database_url as n
+
+    assert n("postgres://u:p@h:6543/postgres?sslmode=require&supa=base-pooler.x") == \
+        "postgresql+psycopg://u:p@h:6543/postgres?sslmode=require"
+    assert n("postgresql://u:p@h/db") == "postgresql+psycopg://u:p@h/db"
+    assert n("postgresql+psycopg://u:p@h/db") == "postgresql+psycopg://u:p@h/db"

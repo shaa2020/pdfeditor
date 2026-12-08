@@ -161,13 +161,45 @@ Point the tests at another database with `TEST_DATABASE_URL`.
 
 ---
 
+## Deploying to Vercel + Supabase
+
+The repository contains two Vercel projects: `backend/` (FastAPI as a Python function) and `frontend/` (Next.js). Both run in `fra1`.
+
+1. **Database and storage.** Install the **Supabase** integration from the Vercel Marketplace on the backend project. It provides `POSTGRES_URL`, `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_SECRET_KEY`.
+   - `POSTGRES_URL` is normalised automatically. The transaction pooler on port 6543 is supported.
+   - Files go to a **private** Supabase Storage bucket (`documents`), created on first upload.
+2. **Backend environment variables** (Production):
+
+   | Variable | Value |
+   |----------|-------|
+   | `ENVIRONMENT` | `production` |
+   | `SECRET_KEY` | a random string (Secret) |
+   | `TASK_BACKEND` | `sync` |
+   | `AUTO_MIGRATE` | `true` |
+   | `STORAGE_BACKEND` | `supabase` |
+   | `MAX_UPLOAD_MB` | `4` |
+   | `COOKIE_SECURE` | `true` |
+   | `CORS_ORIGINS` | `["https://<frontend domain>"]` |
+
+3. **Frontend environment variable:** set `API_URL=https://<backend domain>`, then deploy (it is read at build time).
+
+Differences from the Docker setup on Vercel:
+- **Uploads:** the request-body limit means at most about 4 MB per PDF.
+- **Background jobs:** bulk jobs and previews run within the request (`TASK_BACKEND=sync`, up to 300 s).
+- **OCR:** unavailable, because the Tesseract binary isn't present. Scanned PDFs are still detected and can be edited in overlay mode.
+- **Login rate limiting:** applies per function instance.
+
+For OCR and Celery workers, run the backend from its Dockerfile on a container host instead, keep Supabase for the database and storage, and point the frontend's `API_URL` at it.
+
+---
+
 ## Configuration
 
 All settings are environment variables; see [`backend/.env.example`](backend/.env.example) and [`.env.example`](.env.example). Nothing secret is hard-coded, and the backend refuses to start in production without a `SECRET_KEY`.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `DATABASE_URL` | – | SQLAlchemy URL (`postgresql+psycopg://…`) |
+| `DATABASE_URL` (or `POSTGRES_URL`) | – | PostgreSQL URL; `postgres://` URLs are converted to the psycopg driver |
 | `SECRET_KEY` | – | Required. Used for session token hashing. |
 | `TASK_BACKEND` | `inline` | `inline` (thread pool), `celery`, or `sync` (tests) |
 | `REDIS_URL` | `redis://localhost:6379/0` | Celery broker |
@@ -175,7 +207,9 @@ All settings are environment variables; see [`backend/.env.example`](backend/.en
 | `COOKIE_SECURE` | `false` | Set to `true` behind HTTPS |
 | `ALLOW_REGISTRATION` | `false` | Allow self-registration after the first admin |
 | `CORS_ORIGINS` | `["http://localhost:3000"]` | Allowed browser origins (compose fills this from `PUBLIC_ORIGIN`) |
-| `STORAGE_BACKEND` | `local` | `local` or `s3` |
+| `STORAGE_BACKEND` | `local` | `local`, `s3` or `supabase` |
+| `SUPABASE_URL`, `SUPABASE_SECRET_KEY` (or `SUPABASE_SERVICE_ROLE_KEY`), `SUPABASE_BUCKET` | –, –, `documents` | Supabase Storage (private bucket) |
+| `AUTO_MIGRATE` | `false` | Apply database migrations on startup |
 | `STORAGE_ROOT` | `./storage` | Root folder for local storage |
 | `S3_BUCKET`, `S3_PREFIX`, `S3_ENDPOINT_URL`, `S3_REGION` | – | S3 / MinIO settings. Credentials use the standard AWS variables or an instance role. |
 | `MAX_UPLOAD_MB` | `25` | Maximum size per PDF |
