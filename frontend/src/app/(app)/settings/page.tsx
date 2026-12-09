@@ -48,9 +48,51 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
       </div>
+      <ApprovalsCard admin={can("admin")} />
       {can("admin") && <UsersCard />}
       <TemplatesCard />
     </div>
+  );
+}
+
+function ApprovalsCard({ admin }: { admin: boolean }) {
+  const { data, setData } = useFetch<{ enabled: boolean; approvers: number }>("/approvals/settings");
+  const [busy, setBusy] = useState(false);
+  return (
+    <Card>
+      <CardHeader className="flex-row items-start justify-between gap-4">
+        <div>
+          <CardTitle>Second approval for financial edits</CardTitle>
+          <CardDescription className="max-w-[62ch]">
+            Edits that change an amount, VAT figure, IBAN, BIC or VAT number are saved only after another editor approves them. Both names are recorded in the document&apos;s history.
+          </CardDescription>
+        </div>
+        <Switch
+          checked={!!data?.enabled}
+          disabled={!admin || !data || busy}
+          aria-label="Require a second approval for financial edits"
+          onCheckedChange={async (v) => {
+            setBusy(true);
+            try {
+              setData(await api.put<{ enabled: boolean; approvers: number }>("/approvals/settings", { enabled: v }));
+              toast.success(v ? "Second approval switched on" : "Second approval switched off");
+            } catch (e) {
+              toast.error(e instanceof Error ? e.message : "Could not change the setting");
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      </CardHeader>
+      {data && (
+        <CardContent className="text-sm text-muted-foreground">
+          {!admin && "Only admins can change this. "}
+          {data.enabled && data.approvers < 2
+            ? "Only one person can edit right now, so financial edits are still saved directly. Add another editor to put the check into effect."
+            : `${data.approvers} people can approve edits.`}
+        </CardContent>
+      )}
+    </Card>
   );
 }
 

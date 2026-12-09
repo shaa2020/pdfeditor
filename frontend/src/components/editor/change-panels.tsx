@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Calculator, Check, CheckCheck, Eraser, Image as ImageIcon, RotateCcw, Stamp, Square, Trash2, Type, X } from "lucide-react";
+import { AlertTriangle, Calculator, Check, CheckCheck, Eraser, Image as ImageIcon, RotateCcw, Stamp, Square, Trash2, Type, UserCheck, X } from "lucide-react";
 import type { Change, ChangeResult, JobItem, StampColor, StyleOverride } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,12 +42,15 @@ export function ChangeList({
   onSelect,
   onDecide,
   readOnly,
+  secondApproval,
 }: {
   changes: Change[];
   activeId?: string | null;
   onSelect: (c: Change) => void;
   onDecide?: (c: Change, status: "approved" | "rejected") => void;
   readOnly?: boolean;
+  /** mark financial changes as needing a second person's approval */
+  secondApproval?: boolean;
 }) {
   if (!changes.length) return <p className="px-1 py-6 text-center text-sm text-muted-foreground">No changes yet.</p>;
   const pages = [...new Set(changes.map((c) => c.page))].sort((a, b) => a - b);
@@ -69,7 +72,14 @@ export function ChangeList({
               >
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <span className="flex min-w-0 items-center gap-1 truncate text-muted-foreground"><KindIcon change={c} />{changeTitle(c)}{c.rule_find ? ` · “${c.rule_find}”` : ""}</span>
-                  <ChangeStatusBadge change={c} />
+                  <span className="flex shrink-0 items-center gap-1">
+                    {secondApproval && c.financial && c.status !== "rejected" && (
+                      <span className="inline-flex items-center gap-0.5 rounded bg-primary/10 px-1 py-px text-[10px] font-medium text-primary" title="Changes an amount, IBAN or VAT number: a second person has to approve it before it is saved">
+                        <UserCheck className="!size-3" /> 2nd approval
+                      </span>
+                    )}
+                    <ChangeStatusBadge change={c} />
+                  </span>
                 </div>
                 {isGraphic(c) ? (
                   <div className="text-muted-foreground">{c.kind === "whiteout" ? "Area covered" : c.kind === "stamp" ? `“${c.new_text}”` : c.cover ? "Replaces what is underneath" : "Placed on top"}</div>

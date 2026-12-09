@@ -100,7 +100,16 @@ export interface Version {
   changes: Change[] | null;
   results: ChangeResult[] | null;
   rules_applied: Rule[] | null;
+  approvals?: VersionApproval[] | null;
   created_by_name: string | null;
+}
+
+export interface VersionApproval {
+  step: "editor" | "second";
+  user_id: string | null;
+  name: string | null;
+  at: string | null;
+  note?: string | null;
 }
 
 export interface DetectedField {
@@ -175,6 +184,8 @@ export interface Change {
   needs_review: boolean;
   field_id?: string;
   decided?: boolean;
+  /** changes an amount, VAT figure, IBAN, BIC or VAT number (may need a second approval) */
+  financial?: boolean;
 }
 
 export type StampColor = "red" | "green" | "blue" | "black";
@@ -222,7 +233,87 @@ export type ItemStatus =
   | "processing"
   | "completed"
   | "no_changes"
+  | "awaiting_approval"
   | "failed";
+
+export interface ApprovalHistoryEntry {
+  action: "submitted" | "approved" | "returned" | "withdrawn";
+  by: string | null;
+  at: string;
+  note?: string | null;
+}
+
+export interface ItemApproval {
+  status: "waiting" | "approved" | "returned" | "withdrawn";
+  financial_ids: string[];
+  submitted_by_id: string;
+  submitted_by_name: string | null;
+  submitted_at: string;
+  decided_by_name?: string | null;
+  decided_at?: string | null;
+  note?: string | null;
+  history: ApprovalHistoryEntry[];
+}
+
+/** GET /jobs/{id}/items/{id}/approval */
+export interface ApprovalState {
+  enabled: boolean;
+  required: boolean;
+  financial_ids: string[];
+  paused_reason: string | null;
+  waiting: boolean;
+  approval: ItemApproval | null;
+  can_decide: boolean;
+  can_withdraw: boolean;
+}
+
+export interface ChangeSummary {
+  id: string;
+  label: string;
+  from: string;
+  to: string;
+  page: number;
+}
+
+/** GET /approvals */
+export interface WaitingApproval {
+  job_id: string;
+  item_id: string;
+  document: { id: string; filename: string; company: { id: string; name: string } | null };
+  submitted_by_name: string | null;
+  submitted_at: string | null;
+  mine: boolean;
+  change_count: number;
+  financial: ChangeSummary[];
+}
+
+export interface ViesResult {
+  vat: string;
+  status: "valid" | "invalid" | "unavailable";
+  name: string | null;
+  address: string | null;
+  message: string | null;
+}
+
+/** GET /jobs/{id}/items/{id}/checks */
+export interface ItemChecks {
+  issues: ValidationIssue[];
+  vies: ViesResult[];
+  edited: boolean;
+}
+
+export interface CompareLine {
+  text: string;
+  rect: number[];
+}
+
+export interface ComparePage {
+  page: number;
+  removed: string[];
+  added: string[];
+  removed_lines?: CompareLine[];
+  added_lines?: CompareLine[];
+}
 
 export interface JobItem {
   id: string;
@@ -235,6 +326,7 @@ export interface JobItem {
   results: ChangeResult[] | null;
   rule_overrides: { disabled_rule_ids?: string[]; extra_rules?: Rule[] };
   validation: ValidationIssue[] | null;
+  approval?: ItemApproval | null;
   error: string | null;
   attempts: number;
   result_version_id: string | null;

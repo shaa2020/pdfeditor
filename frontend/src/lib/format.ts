@@ -52,10 +52,12 @@ export const STATUS_META: Record<DocumentStatus | ItemStatus, { label: string; v
   failed: { label: "Failed", variant: "destructive" },
   requires_review: { label: "Requires manual review", variant: "warning" },
   no_changes: { label: "No changes", variant: "muted" },
+  awaiting_approval: { label: "Waiting for second approval", variant: "warning" },
 };
 
 export const JOB_STATUS: Record<string, { label: string; variant: Variant }> = {
   draft: { label: "Draft", variant: "muted" },
+  awaiting_approval: { label: "Waiting for second approval", variant: "warning" },
   processing: { label: "Processing", variant: "default" },
   completed: { label: "Completed", variant: "success" },
   completed_with_errors: { label: "Completed with errors", variant: "warning" },

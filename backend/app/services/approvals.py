@@ -115,6 +115,14 @@ def requirement(db: Session, item: EditingJobItem, user: User) -> dict[str, Any]
     return out
 
 
+LABELS = {"iban": "IBAN", "bic": "BIC", "vat_number": "VAT number", "vat_amount": "VAT amount",
+          "vat_percentage": "VAT rate", "line_item_amount": "Line amount", "line_item_unit_price": "Unit price",
+          "line_item_quantity": "Quantity"}
+
+
 def change_summary(c: dict[str, Any]) -> dict[str, Any]:
-    return {"id": c["id"], "label": c.get("label") or (c.get("field_type") or "Text").replace("_", " ").capitalize(),
+    ftype = c.get("field_type")
+    label = c.get("field_label") or LABELS.get(ftype or "") or (ftype or "").replace("_", " ").capitalize() \
+        or f"Text on page {c.get('page', 0) + 1}"
+    return {"id": c["id"], "label": label,
             "from": c.get("original_text", ""), "to": c.get("new_text", ""), "page": c.get("page", 0)}

@@ -32,7 +32,7 @@ const TONES: Record<NonNullable<Highlight["tone"]>, string> = {
 
 type PdfJs = typeof import("pdfjs-dist");
 let pdfjsPromise: Promise<PdfJs> | null = null;
-function loadPdfJs(): Promise<PdfJs> {
+export function loadPdfJs(): Promise<PdfJs> {
   if (!pdfjsPromise) {
     pdfjsPromise = import("pdfjs-dist").then((mod) => {
       mod.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
@@ -81,6 +81,8 @@ export interface PdfViewerProps {
   onTextTargetClick?: (id: string) => void;
   /** Extra content positioned on the page, e.g. an inline editor. */
   renderOverlay?: (ctx: OverlayContext) => React.ReactNode;
+  /** The loaded document (for thumbnails or a compare view that reuse it). */
+  onDocument?: (pdf: PDFDocumentProxy | null) => void;
 }
 
 export interface OverlayContext {
@@ -117,6 +119,7 @@ export function PdfViewer({
   textTargets,
   onTextTargetClick,
   renderOverlay,
+  onDocument,
 }: PdfViewerProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -201,6 +204,11 @@ export function PdfViewer({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src, reloadKey]);
+
+  useEffect(() => {
+    onDocument?.(pdf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdf]);
 
   // keep page in range when document changes
   useEffect(() => {

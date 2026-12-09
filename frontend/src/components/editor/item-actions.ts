@@ -1,5 +1,5 @@
 import { api } from "@/lib/api";
-import type { Change, JobItem, StampColor, StyleOverride, TotalsProposal } from "@/lib/types";
+import type { ApprovalState, Change, ItemChecks, JobDetail, JobItem, StampColor, StyleOverride, TotalsProposal } from "@/lib/types";
 
 /** API helpers for editing a single job item (single editor and bulk review share them). */
 export function itemApi(jobId: string, itemId: string) {
@@ -32,6 +32,10 @@ export function itemApi(jobId: string, itemId: string) {
     replace: (changes: Change[]) => api.put<JobItem>(`${base}/changes`, { changes }),
     totals: () => api.get<TotalsProposal[]>(`${base}/totals`),
     applyTotals: () => api.post<JobItem>(`${base}/changes/totals`),
+    checks: (vies = false) => api.get<ItemChecks>(`${base}/checks${vies ? "?vies=true" : ""}`),
+    approval: () => api.get<ApprovalState>(`${base}/approval`),
+    decideApproval: (decision: "approve" | "return", note?: string) => api.post<JobDetail>(`${base}/approval`, { decision, note: note || null }),
+    withdraw: () => api.post<JobDetail>(`${base}/approval/withdraw`),
     remove: (changeId: string) => api.delete<JobItem>(`${base}/changes/${changeId}`),
     decide: (status: "approved" | "rejected" | "pending", opts: { change_ids?: string[]; only_unflagged?: boolean } = {}) =>
       api.post<JobItem>(`${base}/changes/decide`, { status, ...opts }),

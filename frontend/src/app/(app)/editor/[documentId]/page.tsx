@@ -3,17 +3,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
-import { ArrowLeft, Calculator, CheckCircle2, ChevronDown, Columns2, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, ImagePlus, Keyboard, Maximize2, Minimize2, MoveHorizontal, PenLine, Redo2, Square, Stamp, Undo2, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type, X } from "lucide-react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { ArrowLeft, Calculator, CheckCircle2, ChevronDown, Columns2, GitCompareArrows, Send, ShieldAlert, ShieldCheck, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, ImagePlus, Keyboard, Maximize2, Minimize2, MoveHorizontal, PenLine, Redo2, Square, Stamp, Undo2, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type, X } from "lucide-react";
 import { api, download, fileUrl } from "@/lib/api";
 import { isStaleAnalysis } from "@/lib/format";
 import { driveOcr } from "@/lib/ocr";
-import type { Change, ChangeResult, DetectedField, DocumentDetail, JobDetail, JobItem, StampColor, StyleOverride, TextLine, TotalsProposal } from "@/lib/types";
+import type { ApprovalState, Change, ChangeResult, DetectedField, DocumentDetail, JobDetail, JobItem, StampColor, StyleOverride, TextLine, TotalsProposal } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/auth-provider";
 import { ErrorBox, Notice, StatusBadge, ValidationList } from "@/components/common";
 import { ChangeDetail, ChangeList, DecisionBar, changeTitle } from "@/components/editor/change-panels";
 import { InlineEditor, ShortcutsDialog, SignatureDialog, StyleControls, downscaleImage, intToHex } from "@/components/editor/page-tools";
 import { changeTone, changesKey, itemApi } from "@/components/editor/item-actions";
+import { ApprovalBanner, InvoiceChecks, SendForApprovalHint, checkCounts, useItemChecks } from "@/components/editor/review-panels";
+import { PageCompare, type CompareMode } from "@/components/pdf/page-compare";
+import { PageThumbnails, type PageMark } from "@/components/pdf/page-thumbnails";
 import { PdfViewer, type Highlight, type ZoomState } from "@/components/pdf/pdf-viewer";
 import { Badge } from "@/components/ui/badge";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -75,6 +79,11 @@ export default function SingleEditorPage() {
   const [split, setSplit] = useState(true); // desktop: original and preview side by side
   const [single, setSingle] = useState<"original" | "preview">("original"); // phones, or one large page
   const [focus, setFocus] = useState(false);
+  const [compare, setCompare] = useState(false); // before/after on one page: overlay slider or differences
+  const [compareMode, setCompareMode] = useState<CompareMode>("slider");
+  const [originalPdf, setOriginalPdf] = useState<PDFDocumentProxy | null>(null);
+  const [previewPdf, setPreviewPdf] = useState<PDFDocumentProxy | null>(null);
+  const [approval, setApproval] = useState<ApprovalState | null>(null);
   const [zoom, setZoom] = useState<ZoomState>({ mode: "fit-width", scale: 1 });
   const [tool, setTool] = useState<Tool | null>(null);
   const [placing, setPlacing] = useState<PendingGraphic | null>(null);
@@ -97,6 +106,8 @@ export default function SingleEditorPage() {
   const changes = useMemo(() => item?.changes ?? [], [item]);
   const key = useMemo(() => changesKey(changes), [changes]);
   const completed = job?.status === "completed";
+  const awaiting = job?.status === "awaiting_approval";
+  const locked = completed || awaiting; // nothing can be edited: saved, or waiting for a second approval
   // ---- undo / redo: every change to the change list is recorded; undo restores the previous list
   const changesRef = useRef<Change[]>([]);
   useEffect(() => {
@@ -167,7 +178,10 @@ export default function SingleEditorPage() {
   const travel = async (from: "undo" | "redo") => {
     const h = history.current;
     const target = h[from].pop();
-    if (!target || !ia || completed) return;
+    if (!target || !ia || locked) {
+      if (target) h[from].push(target);
+      return;
+    }
     const current = changesRef.current;
     try {
       const it = await ia.replace(target);
@@ -187,7 +201,7 @@ export default function SingleEditorPage() {
 
   const financialKey = changes.filter((c) => c.field_type && FINANCIAL.has(c.field_type) && c.status !== "rejected").map((c) => `${c.id}:${c.new_text}:${c.auto ?? ""}`).join("|");
   useEffect(() => {
-    if (!ia || !financialKey || completed) {
+    if (!ia || !financialKey || locked) {
       setProposals([]);
       return;
     }
@@ -196,7 +210,22 @@ export default function SingleEditorPage() {
     return () => {
       cancelled = true;
     };
-  }, [ia, financialKey, completed]);
+  }, [ia, financialKey, locked]);
+
+  // what saving needs (second approval of financial edits)
+  useEffect(() => {
+    if (!ia || completed) {
+      setApproval(null);
+      return;
+    }
+    let cancelled = false;
+    ia.approval().then((a) => !cancelled && setApproval(a)).catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [ia, key, job?.status, completed]);
+  const { checks, vies, recheck } = useItemChecks(ia, key, !!item && !completed);
+  const checkTotals = checkCounts(checks?.issues);
 
   const runOcr = useCallback(async (start: boolean) => {
     setOcr({ done: 0, total: 0 });
@@ -237,12 +266,39 @@ export default function SingleEditorPage() {
     try {
       const j = await api.post<JobDetail>(`/jobs/${job.id}/items/${item.id}/commit`);
       setJob(j);
+      setInline(null);
+      setTool(null);
+      if (j.status === "awaiting_approval") {
+        toast.success("Sent for a second approval. The PDF is saved once another editor approves it.");
+        window.dispatchEvent(new Event("approvals-changed"));
+        return;
+      }
       setDoc(await api.get<DocumentDetail>(`/documents/${documentId}`));
       setSplit(true);
       setSingle("preview");
       toast.success("Edited PDF saved as a new version");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Saving failed");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const decideApproval = async (decision: "approve" | "return" | "withdraw", note = "") => {
+    if (!ia) return;
+    setSaving(true);
+    try {
+      const j = decision === "withdraw" ? await ia.withdraw() : await ia.decideApproval(decision, note);
+      setJob(j);
+      window.dispatchEvent(new Event("approvals-changed"));
+      if (decision === "approve") {
+        setDoc(await api.get<DocumentDetail>(`/documents/${documentId}`));
+        setSplit(true);
+        setSingle("preview");
+        toast.success("Approved and saved as a new version");
+      } else toast.success(decision === "return" ? "Sent back to the editor" : "Withdrawn. You can edit again.");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Action failed");
     } finally {
       setSaving(false);
     }
@@ -281,7 +337,7 @@ export default function SingleEditorPage() {
   );
 
   const editChangeInline = (c: Change) => {
-    if (completed || !isTextChange(c)) return;
+    if (locked || !isTextChange(c)) return;
     setInline({ mode: "change", change: c, page: c.page, rect: c.rect, text: c.new_text, multiline: c.new_text.includes("\n") || c.original_text.includes("\n") });
   };
   const onHighlight = (hid: string) => {
@@ -294,12 +350,12 @@ export default function SingleEditorPage() {
       const f = fields.find((x) => x.id === hid.slice(2));
       if (!f) return;
       setSelection({ kind: "field", field: f });
-      if (!completed) setInline({ mode: "field", field: f, page: f.page, rect: f.rect, text: f.value });
+      if (!locked) setInline({ mode: "field", field: f, page: f.page, rect: f.rect, text: f.value });
     }
   };
   const onTextTarget = (tid: string) => {
     const l = lines.find((x) => `l:${x.index}` === tid);
-    if (!l || completed) return;
+    if (!l || locked) return;
     const rect = [l.bbox[0] - 0.5, l.bbox[1] - 0.5, l.bbox[2] + 0.5, l.bbox[3] + 0.5];
     setSelection({ kind: "area", page: l.page, rect, text: l.text });
     setInline({ mode: "line", line: l, page: l.page, rect, text: l.text });
@@ -337,8 +393,9 @@ export default function SingleEditorPage() {
 
   // ---- page tools
   const startTool = (t: Tool) => {
-    if (completed) return;
+    if (locked) return;
     setInline(null);
+    setCompare(false);
     if (!split && single === "preview") setSingle("original");
     setTool((cur) => (cur === t && t !== "image" && t !== "stamp" ? null : t));
   };
@@ -443,11 +500,11 @@ export default function SingleEditorPage() {
           go(-1);
           break;
         case "a":
-          if (!active || completed) return;
+          if (!active || locked) return;
           run(() => ia!.update(active.id, { status: "approved" }));
           break;
         case "r":
-          if (!active || completed) return;
+          if (!active || locked) return;
           run(() => ia!.update(active.id, { status: "rejected" }));
           break;
         case "e": case "Enter":
@@ -455,7 +512,7 @@ export default function SingleEditorPage() {
           editChangeInline(active);
           break;
         case "Delete": case "Backspace":
-          if (!active || completed) return;
+          if (!active || locked) return;
           run(() => ia!.remove(active.id));
           setSelection(null);
           break;
@@ -497,10 +554,20 @@ export default function SingleEditorPage() {
   const flagged = changes.filter((c) => c.status === "pending" && c.needs_review).length;
   const savedSrc = completed && item?.result_version_id ? fileUrl(doc.id, { versionId: item.result_version_id }) : null;
   const rightSrc = savedSrc ?? (total ? previewSrc : originalSrc);
+  const marks: Record<number, PageMark> = {};
+  for (const c of changes) {
+    const tone = changeTone(c);
+    const m = (marks[c.page] ??= { count: 0, tone });
+    m.count += 1;
+    const rank = { flagged: 3, pending: 2, approved: 1, rejected: 0, diff: 0 };
+    if (rank[tone] > rank[m.tone]) m.tone = tone;
+  }
+  const showThumbs = (originalPdf?.numPages ?? 0) > 1;
   const textTargets = lines.filter((l) => l.text.trim()).map((l) => ({ id: `l:${l.index}`, page: l.page, rect: l.bbox }));
   const paneHeight = focus ? "lg:h-[calc(100dvh-160px)]" : "lg:h-[calc(100dvh-258px)]";
   const zoomBy = (f: number) => setZoom({ mode: "custom", scale: Math.max(0.25, Math.min(5, viewInfo.scale * f)) });
-  const canSelect = !completed && (split || single === "original");
+  const canSelect = !locked && !compare && (split || single === "original");
+  const comparable = !!(originalPdf && (savedSrc || total) && previewPdf);
   const toolBtn = (t: Tool, Icon: typeof Crop, label: string, title: string, key: string) => (
     <Button variant={tool === t ? "default" : "ghost"} size="sm" className="h-7 gap-1.5 px-2" onClick={() => startTool(t)} title={`${title} (${key})`} aria-pressed={tool === t}>
       <Icon /> <span className="hidden 2xl:inline">{label}</span>
@@ -518,7 +585,7 @@ export default function SingleEditorPage() {
       <Button variant={zoom.mode === "fit-width" ? "secondary" : "ghost"} size="icon-sm" onClick={() => setZoom({ mode: "fit-width", scale: 1 })} aria-label="Fit to width" title="Fit to width"><MoveHorizontal /></Button>
       <Button variant={zoom.mode === "fit-page" ? "secondary" : "ghost"} size="icon-sm" className="max-sm:hidden" onClick={() => setZoom({ mode: "fit-page", scale: 1 })} aria-label="Fit to page" title="Fit whole page"><Expand /></Button>
       <div className="flex-1" />
-      {!completed && (
+      {!locked && (
         <>
           <Button variant="ghost" size="icon-sm" onClick={undo} disabled={!historyLen.undo || busy} aria-label="Undo" title="Undo (Ctrl+Z)"><Undo2 /></Button>
           <Button variant="ghost" size="icon-sm" onClick={redo} disabled={!historyLen.redo || busy} aria-label="Redo" title="Redo (Ctrl+Shift+Z)"><Redo2 /></Button>
@@ -555,8 +622,8 @@ export default function SingleEditorPage() {
     </div>
   );
   const insertColor = intToHex(insertStyle.color);
-  const showOriginal = split ? (single === "original" ? "" : "max-lg:hidden") : single === "original" ? "" : "hidden";
-  const showPreview = split ? (single === "preview" ? "" : "max-lg:hidden") : single === "preview" ? "" : "hidden";
+  const showOriginal = compare ? "hidden" : split ? (single === "original" ? "" : "max-lg:hidden") : single === "original" ? "" : "hidden";
+  const showPreview = compare ? "hidden" : split ? (single === "preview" ? "" : "max-lg:hidden") : single === "preview" ? "" : "hidden";
   const openChanges = () => setTab("changes");
 
   const originalPane = (
@@ -568,7 +635,7 @@ export default function SingleEditorPage() {
       onSelectingChange={(on) => !on && setTool(null)}
       selectHint={tool ? toolHint[tool] : undefined}
       onPickPoint={tool === "text" || tool === "stamp" || tool === "image" ? onPoint : undefined}
-      textTargets={completed ? undefined : textTargets}
+      textTargets={locked ? undefined : textTargets}
       onTextTargetClick={onTextTarget}
       renderOverlay={(ctx) =>
         inline && ctx.page === inline.page ? (
@@ -589,18 +656,19 @@ export default function SingleEditorPage() {
           />
         ) : null
       }
-      onViewInfo={setViewInfo}
+      onViewInfo={compare ? undefined : setViewInfo}
+      onDocument={setOriginalPdf}
       title={<span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-muted-foreground/50" /> Original</span>}
       highlights={originalHighlights}
       onHighlightClick={onHighlight}
-      selectable={!completed}
+      selectable={!locked}
       onSelectArea={onArea}
       page={page}
       onPageChange={setPage}
       zoom={zoom}
       onZoomChange={setZoom}
       minHeight={520}
-      titleExtra={!completed && !total ? <span className="hidden truncate text-xs text-muted-foreground xl:inline">Click any text to edit it</span> : undefined}
+      titleExtra={!locked && !total ? <span className="hidden truncate text-xs text-muted-foreground xl:inline">Click any text to edit it</span> : undefined}
     />
   );
   const previewPane = (
@@ -608,7 +676,8 @@ export default function SingleEditorPage() {
       className={cn(paneHeight, showPreview)}
       hideToolbar
       src={rightSrc}
-      onViewInfo={split || single === "preview" ? setViewInfo : undefined}
+      onViewInfo={!compare && (split || single === "preview") ? setViewInfo : undefined}
+      onDocument={setPreviewPdf}
       reloadKey={savedSrc ? item?.result_version_id ?? "" : key}
       title={
         <span className="inline-flex items-center gap-1.5">
@@ -641,27 +710,38 @@ export default function SingleEditorPage() {
         </div>
         <div className="sticky top-14 z-10 -mx-4 flex flex-wrap items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur md:static md:mx-0 md:border-0 md:bg-transparent md:p-0">
           {/* phones and tablets: one page at a time */}
-          <div className="grid flex-1 grid-cols-2 rounded-xl border bg-card p-1 lg:hidden" role="tablist" aria-label="View">
-            {([["original", "Original", Eye], ["preview", savedSrc ? "Saved" : "Preview", FileSearch]] as const).map(([v, label, Icon]) => (
-              <Button key={v} role="tab" aria-selected={single === v} size="sm" variant="ghost" className={cn("h-8 gap-1.5", single === v && "bg-accent text-accent-foreground")} onClick={() => setSingle(v)}>
-                <Icon /> {label}
-                {v === "preview" && total > 0 && !savedSrc && <span className="rounded-full bg-highlight px-1.5 text-[10px] font-semibold text-highlight-foreground">{total}</span>}
-              </Button>
-            ))}
-          </div>
-          {/* desktop: side by side, or one large page */}
-          <div className="hidden rounded-xl border bg-card p-1 lg:inline-flex" role="tablist" aria-label="Layout">
-            {([["split", "Side by side", Columns2], ["original", "Original", Eye], ["preview", savedSrc ? "Saved result" : "Preview", FileSearch]] as const).map(([v, label, Icon]) => {
-              const active = v === "split" ? split : !split && single === v;
+          <div className={cn("grid flex-1 rounded-xl border bg-card p-1 lg:hidden", comparable ? "grid-cols-3" : "grid-cols-2")} role="tablist" aria-label="View">
+            {([["original", "Original", Eye], ["preview", savedSrc ? "Saved" : "Preview", FileSearch], ...(comparable ? [["compare", "Compare", GitCompareArrows]] : [])] as [string, string, typeof Eye][]).map(([v, label, Icon]) => {
+              const active = v === "compare" ? compare : !compare && single === v;
               return (
-                <Button key={v} role="tab" aria-selected={active} size="sm" variant="ghost" className={cn("h-7 gap-1.5 px-3", active && "bg-accent text-accent-foreground")}
-                  onClick={() => { if (v === "split") setSplit(true); else { setSplit(false); setSingle(v); } }}>
+                <Button key={v} role="tab" aria-selected={active} size="sm" variant="ghost" className={cn("h-8 gap-1.5 px-1", active && "bg-accent text-accent-foreground")} onClick={() => { if (v === "compare") setCompare(true); else { setCompare(false); setSingle(v as "original" | "preview"); } }}>
                   <Icon /> {label}
+                  {v === "preview" && total > 0 && !savedSrc && <span className="rounded-full bg-highlight px-1.5 text-[10px] font-semibold text-highlight-foreground">{total}</span>}
                 </Button>
               );
             })}
           </div>
-          {total > 0 && !completed && (
+          {/* desktop: side by side, or one large page */}
+          <div className="hidden rounded-xl border bg-card p-1 lg:inline-flex" role="tablist" aria-label="Layout">
+            {([["split", "Side by side", Columns2], ["original", "Original", Eye], ["preview", savedSrc ? "Saved result" : "Preview", FileSearch], ["compare", "Compare", GitCompareArrows]] as const).map(([v, label, Icon]) => {
+              const active = v === "compare" ? compare : !compare && (v === "split" ? split : !split && single === v);
+              return (
+                <Button key={v} role="tab" aria-selected={active} size="sm" variant="ghost" className={cn("h-7 gap-1.5 px-3 2xl:px-3 xl:px-2", active && "bg-accent text-accent-foreground")}
+                  disabled={v === "compare" && !comparable}
+                  title={v === "compare" ? (comparable ? "Wipe between before and after, or show only what changed" : "Make a change first to compare") : undefined}
+                  onClick={() => { if (v === "compare") { setCompare(true); setTool(null); setInline(null); } else { setCompare(false); if (v === "split") setSplit(true); else { setSplit(false); setSingle(v); } } }}>
+                  <Icon /> <span className={cn(v !== "split" && "max-xl:hidden")}>{label}</span>
+                </Button>
+              );
+            })}
+          </div>
+          {checks && !completed && (checkTotals.errors > 0 || checkTotals.warnings > 0) && (
+            <button type="button" onClick={() => setTab("checks")} className={cn("hidden items-center gap-1.5 rounded-xl border bg-card px-3 py-1.5 text-xs font-medium hover:bg-accent sm:inline-flex", checkTotals.errors && "border-destructive/40")} title="Invoice checks">
+              <ShieldAlert className={cn("h-3.5 w-3.5", checkTotals.errors ? "text-destructive" : "text-amber-600")} />
+              {checkTotals.errors ? `${checkTotals.errors} to fix` : `${checkTotals.warnings} to check`}
+            </button>
+          )}
+          {total > 0 && !locked && (
             <button type="button" onClick={openChanges} className="hidden items-center gap-1.5 rounded-xl border bg-card px-3 py-1.5 text-xs font-medium hover:bg-accent sm:inline-flex" title="Review changes">
               {pending > 0 ? <span className="h-2 w-2 rounded-full bg-highlight" /> : <CheckCircle2 className="h-3.5 w-3.5 text-success" />}
               {pending > 0 ? `${pending} to review` : `${approved} approved`}
@@ -671,10 +751,16 @@ export default function SingleEditorPage() {
           <Button variant="outline" size="icon" className="hidden lg:inline-flex" onClick={() => setFocus((f) => !f)} aria-label={focus ? "Exit focus mode" : "Focus mode"} title={focus ? "Exit focus mode (Esc)" : "Focus mode: hide the menu and use the whole screen"}>
             {focus ? <Minimize2 /> : <Maximize2 />}
           </Button>
-          {!completed && (
-            <Button onClick={save} loading={saving} disabled={!approved || pending > 0} title={pending ? "Approve or reject all pending changes first" : undefined}>
-              <Save /> <span className="hidden sm:inline">Save edited PDF</span><span className="sm:hidden">Save</span>
-            </Button>
+          {!locked && (
+            approval?.required ? (
+              <Button onClick={save} loading={saving} disabled={!approved || pending > 0} title={pending ? "Approve or reject all pending changes first" : "Financial changes need a second person: send them to another editor for approval"}>
+                <Send /> <span className="hidden sm:inline">Send for approval</span><span className="sm:hidden">Send</span>
+              </Button>
+            ) : (
+              <Button onClick={save} loading={saving} disabled={!approved || pending > 0} title={pending ? "Approve or reject all pending changes first" : undefined}>
+                <Save /> <span className="hidden sm:inline">Save edited PDF</span><span className="sm:hidden">Save</span>
+              </Button>
+            )
           )}
         </div>
       </div>
@@ -698,6 +784,11 @@ export default function SingleEditorPage() {
             <CheckCircle2 className="h-6 w-6 text-success" />
             <div className="flex-1">
               <div className="font-medium">Saved as version {resultVersion?.version_number}. The original PDF is unchanged.</div>
+              {(resultVersion?.approvals?.length ?? 0) > 1 && (
+                <div className="text-sm text-muted-foreground">
+                  Edited by {resultVersion!.approvals![0].name}, approved by {resultVersion!.approvals![1].name}.
+                </div>
+              )}
               {item.status === "requires_review" && <div className="text-sm text-amber-700 dark:text-amber-300">Some changes were flagged while saving. Check the result.</div>}
             </div>
             <div className="flex flex-wrap gap-2">
@@ -716,8 +807,9 @@ export default function SingleEditorPage() {
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_380px]">
         {/* pages */}
         <div className="min-w-0 space-y-2">
+          <ApprovalBanner state={approval} changes={changes} busy={saving} onApprove={(n) => decideApproval("approve", n)} onReturn={(n) => decideApproval("return", n)} onWithdraw={() => decideApproval("withdraw")} />
           {toolbar}
-          {proposals.length > 0 && totalsDismissed !== financialKey && (
+          {proposals.length > 0 && totalsDismissed !== financialKey && !locked && (
             <div className="flex flex-col gap-2 rounded-xl border border-highlight/60 bg-highlight/10 px-3 py-2 text-sm sm:flex-row sm:items-center">
               <Calculator className="h-4 w-4 shrink-0 text-highlight-foreground max-sm:hidden" />
               <div className="min-w-0 flex-1">
@@ -732,9 +824,28 @@ export default function SingleEditorPage() {
               </div>
             </div>
           )}
-          <div className={cn("grid gap-3", split && "lg:grid-cols-2")}>
-            {originalPane}
-            {previewPane}
+          {showThumbs && <PageThumbnails orientation="horizontal" className="lg:hidden" pdf={originalPdf} page={page} onPage={setPage} marks={marks} />}
+          <div className="flex gap-3">
+            {showThumbs && <PageThumbnails className={cn("hidden w-[100px] shrink-0 lg:block", paneHeight)} pdf={originalPdf} page={page} onPage={setPage} marks={marks} />}
+            <div className={cn("grid min-w-0 flex-1 gap-3", split && !compare && "lg:grid-cols-2")}>
+              {originalPane}
+              {previewPane}
+              {compare && (
+                <PageCompare
+                  className={paneHeight}
+                  before={originalPdf}
+                  after={previewPdf}
+                  page={page}
+                  mode={compareMode}
+                  onModeChange={setCompareMode}
+                  zoom={zoom}
+                  onViewInfo={setViewInfo}
+                  beforeLabel="Original"
+                  afterLabel={savedSrc ? "Saved" : "Edited"}
+                  minHeight={520}
+                />
+              )}
+            </div>
           </div>
           <div className="flex flex-wrap gap-x-3 gap-y-1 px-1 text-[11px] text-muted-foreground">
             <Legend className="border-sky-500 bg-sky-400/20" label="Detected field" />
@@ -748,10 +859,13 @@ export default function SingleEditorPage() {
         {/* tools */}
         <Card ref={detailRef} className={cn("flex scroll-mt-32 flex-col overflow-hidden md:scroll-mt-6 lg:sticky lg:top-4", focus ? "lg:h-[calc(100dvh-84px)]" : "lg:h-[calc(100dvh-182px)]")}>
           <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">
-            <TabsList className="m-2 mb-0 grid h-auto shrink-0 grid-cols-5 overflow-visible">
+            <TabsList className="m-2 mb-0 grid h-auto shrink-0 grid-cols-6 overflow-visible">
               {([["edit", "Edit", Pencil], ["fields", "Fields", ListChecks], ["text", "Text", Type], ["replace", "Replace", Replace]] as const).map(([v, label, Icon]) => (
                 <TabsTrigger key={v} value={v} className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]"><Icon className="!size-4" /> {label}</TabsTrigger>
               ))}
+              <TabsTrigger value="checks" className="relative h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]">
+                {checkTotals.errors || checkTotals.warnings ? <ShieldAlert className={cn("!size-4", checkTotals.errors ? "text-destructive" : "text-amber-600")} /> : <ShieldCheck className="!size-4" />} Checks
+              </TabsTrigger>
               <TabsTrigger value="changes" className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]">
                 <span className={cn("flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums", total ? "bg-highlight text-highlight-foreground" : "bg-foreground/10")}>{total}</span> Changes
               </TabsTrigger>
@@ -761,12 +875,12 @@ export default function SingleEditorPage() {
                 {!item ? (
                   <Spinner />
                 ) : selection?.kind === "change" && activeChange ? (
-                  <ChangeDetail jobId={job!.id} itemId={item.id} change={activeChange} result={resultFor(activeChange.id)} onUpdated={updateItem} readOnly={completed} />
+                  <ChangeDetail jobId={job!.id} itemId={item.id} change={activeChange} result={resultFor(activeChange.id)} onUpdated={updateItem} readOnly={locked} />
                 ) : selection?.kind === "field" ? (
                   <FieldEditor
                     field={selection.field}
                     existing={changes.find((c) => (c as Change & { field_id?: string }).field_id === selection.field.id)}
-                    disabled={completed}
+                    disabled={locked}
                     onSubmit={async (value) => {
                       const it = await run(() => ia!.addField(selection.field.id, value), "Change added. Review it before saving");
                       const created = it?.changes.find((c) => (c as Change & { field_id?: string }).field_id === selection.field.id);
@@ -776,7 +890,7 @@ export default function SingleEditorPage() {
                 ) : selection?.kind === "area" ? (
                   <AreaEditor
                     selection={selection}
-                    disabled={completed}
+                    disabled={locked}
                     scanned={doc.is_scanned}
                     onSubmit={async (value, mode) => {
                       const before = new Set(changes.map((c) => c.id));
@@ -801,8 +915,14 @@ export default function SingleEditorPage() {
                         </li>
                       ))}
                     </ol>
-                    <div className="border-t pt-4 font-semibold">Invoice checks</div>
-                    <ValidationList issues={doc.validation} compact />
+                    <button type="button" onClick={() => setTab("checks")} className="flex w-full items-center gap-2 rounded-lg border p-3 text-left hover:bg-accent">
+                      {checkTotals.errors || checkTotals.warnings ? <ShieldAlert className={cn("h-4 w-4", checkTotals.errors ? "text-destructive" : "text-amber-600")} /> : <ShieldCheck className="h-4 w-4 text-success" />}
+                      <span className="flex-1">
+                        <span className="font-medium">Invoice checks</span>{" "}
+                        <span className="text-muted-foreground">{!checks ? "running…" : checkTotals.errors ? `${checkTotals.errors} to fix` : checkTotals.warnings ? `${checkTotals.warnings} to check` : "all passed"}</span>
+                      </span>
+                      <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                    </button>
                   </div>
                 )}
               </TabsContent>
@@ -813,10 +933,14 @@ export default function SingleEditorPage() {
                 <TextPanel lines={lines} onSelect={(l) => { setPage(l.page); setSelection({ kind: "area", page: l.page, rect: [l.bbox[0] - 0.5, l.bbox[1] - 0.5, l.bbox[2] + 0.5, l.bbox[3] + 0.5], text: l.text }); }} />
               </TabsContent>
               <TabsContent value="replace" className="mt-0">
-                <FindReplacePanel disabled={completed || !ia} onSubmit={async (body) => { const it = await run(() => ia!.findReplace(body)); if (it) { toast.success(`${it.changes.length - changes.length} match(es) added for review`); setTab("changes"); } }} />
+                <FindReplacePanel disabled={locked || !ia} onSubmit={async (body) => { const it = await run(() => ia!.findReplace(body)); if (it) { toast.success(`${it.changes.length - changes.length} match(es) added for review`); setTab("changes"); } }} />
+              </TabsContent>
+              <TabsContent value="checks" className="mt-0">
+                {completed && item?.validation ? <ValidationList issues={item.validation} /> : <InvoiceChecks checks={checks} vies={vies} onRecheck={recheck} />}
               </TabsContent>
               <TabsContent value="changes" className="mt-0 space-y-3">
-                {total > 0 && !completed && (
+                {!locked && <SendForApprovalHint state={approval} />}
+                {total > 0 && !locked && (
                   <DecisionBar
                     changes={changes}
                     busy={busy}
@@ -825,7 +949,7 @@ export default function SingleEditorPage() {
                     onRejectAll={() => run(() => ia!.decide("rejected", { change_ids: changes.filter((c) => c.status === "pending").map((c) => c.id) }))}
                   />
                 )}
-                <ChangeList changes={changes} activeId={activeChange?.id} readOnly={completed} onSelect={(c) => { setSelection({ kind: "change", id: c.id }); setPage(c.page); }} onDecide={(c, s) => run(() => ia!.update(c.id, { status: s }))} />
+                <ChangeList changes={changes} activeId={activeChange?.id} readOnly={locked} secondApproval={!!approval?.enabled && !approval?.paused_reason} onSelect={(c) => { setSelection({ kind: "change", id: c.id }); setPage(c.page); }} onDecide={(c, s) => run(() => ia!.update(c.id, { status: s }))} />
               </TabsContent>
             </div>
           </Tabs>
