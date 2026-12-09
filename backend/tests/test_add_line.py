@@ -142,3 +142,43 @@ def test_no_lines_on_bank_statements(client):
     assert not info["available"] and "bank statement" in info["reason"]
     r = client.post(f"{base}/lines", json={"values": {"description": "x", "amount": "1"}})
     assert r.status_code == 400
+
+
+def _typed_table(last_type: str, gap_type: float) -> bytes:
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    heads = ((50, "Code"), (50 + gap_type, "Type"), (200, "Omschrijving"), (420, "Aantal"), (480, "Bedrag"))
+    for x, h in heads:
+        page.insert_text((x, 120), h, fontsize=10, fontname="hebo")
+    rows = [("A1", "Dienst", "Montage", "2", "80.00"), ("B7", last_type, "Materiaal", "1", "25.00")]
+    y = 120
+    for code, typ, desc, qty, amt in rows:
+        y += 16
+        page.insert_text((50, y), code, fontsize=10)
+        if typ:
+            page.insert_text((50 + gap_type, y), typ, fontsize=10)
+        page.insert_text((200, y), desc, fontsize=10)
+        for right, text in ((450, qty), (530, amt)):
+            page.insert_text((right - pymupdf.get_text_length(text, fontsize=10), y), text, fontsize=10)
+    return pdf.tobytes()
+
+
+def test_a_column_empty_on_the_last_line_is_offered(client):
+    _doc, _job_, base = _job(client, _typed_table("", 100), "addline-type.pdf")
+    info = client.get(f"{base}/lines").json()
+    labels = [c["label"] for c in info["columns"]]
+    assert labels == ["Code", "Type", "Omschrijving", "Aantal", "Bedrag"], labels
+    typ = next(c for c in info["columns"] if c["label"] == "Type")
+    r = client.post(f"{base}/lines", json={"values": {typ["key"]: "Product", "description": "Schroeven", "amount": "5"}})
+    assert r.status_code == 200, r.text
+    pdf = _preview(client, base)
+    product, dienst = _words(pdf, "Product")[0], _words(pdf, "Dienst")[0]
+    assert abs(product[0] - dienst[0]) < 1.5  # written in the Type column
+
+
+def test_columns_printed_close_together_are_split(client):
+    _doc, _job_, base = _job(client, _typed_table("Product", 32), "addline-close.pdf")
+    info = client.get(f"{base}/lines").json()
+    labels = [c["label"] for c in info["columns"]]
+    assert "Code" in labels and "Type" in labels, labels
+    assert next(c for c in info["columns"] if c["label"] == "Type")["example"] == "Product"

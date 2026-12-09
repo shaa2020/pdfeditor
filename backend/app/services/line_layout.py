@@ -152,23 +152,73 @@ def _roles(line: Line, cells: list[tuple[int, int]], fields: list[dict[str, Any]
     return roles
 
 
-def _headers(page_lines: list[Line], row: Line, rects: list[tuple]) -> list[str]:
-    """Column titles from the closest line above the table whose words sit over the columns."""
+def _near_header(hdr: list[tuple[tuple, str]], r: tuple) -> int | None:
+    """The header cell over a column: overlapping it, or with an edge within 15pt."""
+    if not hdr:
+        return None
+    def score(i: int) -> float:
+        h = hdr[i][0]
+        ov = _overlap((h[0], 0, h[2], 1), (r[0], 0, r[2], 1))
+        return ov if ov > 0 else -min(abs(h[0] - r[0]), abs(h[2] - r[2]))
+    best = max(range(len(hdr)), key=score)
+    return best if score(best) > -15 else None
+
+
+def _header_line(page_lines: list[Line], row: Line, rects: list[tuple]) -> Line | None:
+    """The table's header row: the closest line above it whose words sit over the columns."""
     above = sorted((ln for ln in page_lines if ln.bbox[3] <= row.bbox[1] and len(_row_cells(ln)) >= 2
                     and not _is_number(ln.text) and sum(ch.isdigit() for ch in ln.text) <= 2),
                    key=lambda ln: -ln.bbox[3])
     for ln in above[:12]:
         cells = [(_rect(ln, a, b), ln.text[a:b].strip()) for a, b in _row_cells(ln)]
-        names = []
-        for r in rects:
-            best = max(cells, key=lambda c: _overlap((c[0][0], 0, c[0][2], 1), (r[0], 0, r[2], 1)) or
-                       -min(abs(c[0][0] - r[0]), abs(c[0][2] - r[2])))
-            near = _overlap((best[0][0], 0, best[0][2], 1), (r[0], 0, r[2], 1)) > 0 or \
-                min(abs(best[0][0] - r[0]), abs(best[0][2] - r[2])) < 15
-            names.append(best[1] if near else "")
-        if sum(1 for n in names if n) >= max(2, len(rects) // 2):
-            return names
-    return [""] * len(rects)
+        hits = sum(1 for r in rects if _near_header(cells, r) is not None)
+        if hits >= max(2, len(rects) // 2):
+            return ln
+    return None
+
+
+def _headers(hdr: list[tuple[tuple, str]], rects: list[tuple]) -> list[str]:
+    names = []
+    for r in rects:
+        i = _near_header(hdr, r)
+        names.append(hdr[i][1] if i is not None else "")
+    return names
+
+
+def _inner_starts(line: Line, cells: list[tuple[int, int]]) -> list[tuple[int, float]]:
+    """Words inside a cell that follow a space: (char index, x)."""
+    return [(k, line.chars[k].bbox[0]) for a, b in cells for k in range(a + 1, b)
+            if line.chars[k - 1].c.isspace() and not line.chars[k].c.isspace()]
+
+
+def _split_at(line: Line, cells: list[tuple[int, int]], xs: list[float]) -> list[tuple[int, int]]:
+    """Split cells where a word starts at one of the column positions `xs` (never before a unit: "/kg")."""
+    out = []
+    for a, b in cells:
+        cuts = {k for k, x in _inner_starts(line, [(a, b)]) if any(abs(x - c) < 3 for c in xs)
+                and not (re.search(r"\d\s*$", line.text[a:k]) and re.fullmatch(r"/?[A-Za-z]{1,4}\.?", line.text[k:b].strip()))}
+        bounds = [a, *sorted(cuts), b]
+        for x, y in zip(bounds, bounds[1:]):
+            while x < y and line.text[x].isspace():
+                x += 1
+            while y > x and line.text[y - 1].isspace():
+                y -= 1
+            if y > x:
+                out.append((x, y))
+    return out
+
+
+def _column_starts(header: Line | None, rows: list[Line]) -> list[float]:
+    """Columns printed close together: a word in the header and in a line start at the same x."""
+    if header is None:
+        return []
+    data = [x for ln in rows for _, x in _inner_starts(ln, _row_cells(ln))]
+    hx = [x for _, x in _inner_starts(header, _row_cells(header))]
+    out = [x for x in hx if any(abs(x - d) < 3 for d in data)]
+    # also a header word over the start of a separate cell of a line (the line's cells are apart, the title's not)
+    starts = [_rect(ln, a, b)[0] for ln in rows for a, b in _row_cells(ln)]
+    out += [x for x in hx if any(abs(x - d) < 3 for d in starts)]
+    return out
 
 
 def _bands(page_lines: list[Line]) -> list[Line]:
@@ -244,12 +294,9 @@ def find_row(lines: list[Line], widths: dict[int, float], fields: list[dict[str,
     if not cells:
         return None
     width = widths.get(row.page, 595.0)
-    roles = _roles(row, cells, fields)
-    rects = [_rect(row, a, b) for a, b in cells]
-    headers = _headers(page_lines, row, rects)
-    # the row above it in the same table, for the line spacing
-    ai = roles.index("amount") if "amount" in roles else len(cells) - 1
-    right = rects[ai][2]
+    # the other lines of the table (above, else below), for the spacing, the alignment and empty columns
+    ai0 = _amount_index(row, cells)
+    right = _rect(row, *cells[ai0])[2] if ai0 is not None else _rect(row, *cells[-1])[2]
     prev = [ln for ln in page_lines if ln.bbox[3] <= row.bbox[1] + 0.5 and ln is not row and _candidate(ln)
             and abs(_amount_right(ln) - right) <= 8]
     prev_top = max((ln.bbox[1] for ln in prev), default=None)
@@ -260,21 +307,73 @@ def find_row(lines: list[Line], widths: dict[int, float], fields: list[dict[str,
     next_row_top = min((ln.bbox[1] for ln in nxt), default=None)
     if not others:
         others = sorted(nxt, key=lambda ln: ln.bbox[1])[:6]
+    table_rows = others + sorted(nxt, key=lambda ln: ln.bbox[1])[:6]
+    header = _header_line(page_lines, row, [_rect(row, a, b) for a, b in cells])
+    xs = _column_starts(header, [row, *table_rows])
+    hdr = [(_rect(header, a, b), header.text[a:b]) for a, b in _split_at(header, _row_cells(header), xs)] \
+        if header else []
+    cells = _split_at(row, cells, xs + [h[0] for h, _ in hdr])
+    roles = _roles(row, cells, fields)
+    rects = [_rect(row, a, b) for a, b in cells]
+    headers = _headers(hdr, rects)
     out_cells = []
-    used: dict[str, int] = {}
     for i, (a, b) in enumerate(cells):
         m = pdf_engine._match_from_span(row, a, b, width, page_lines).to_dict()
-        role = roles[i]
-        label = headers[i] or (ROLE_LABEL[role] if role else f"Column {i + 1}")
-        key = role or f"col{i + 1}"
-        used[key] = used.get(key, 0) + 1
-        if used[key] > 1:
-            key = f"{key}{used[key]}"
         align = _column_align(rects[i], others) or (
             m.get("align") if m.get("align") in ("left", "right", "center") else ("left" if i == 0 else "right"))
-        out_cells.append({"key": key, "role": role, "label": label, "header": headers[i], "example": m["text"].strip(),
+        out_cells.append({"role": roles[i], "header": headers[i], "example": m["text"].strip(),
                           "rect": m["rect"], "origin": m["origin"], "style": m["style"], "align": align,
                           "min_x": m["min_x"], "max_x": m["max_x"]})
+
+    # columns this line leaves empty: from the header and from the other lines of the table
+    base_style = out_cells[0]["style"]
+    baseline = rects and row.chars[cells[0][0]].origin[1]
+    taken = [tuple(c["rect"]) for c in out_cells]
+    covered = {_near_header(hdr, r) for r in taken} - {None}
+
+    def free(r: tuple) -> bool:
+        return not any(_overlap((t[0], 0, t[2], 1), (r[0], 0, r[2], 1)) > 0 for t in taken)
+
+    templates = []
+    for ln in table_rows:
+        for a, b in _split_at(ln, _row_cells(ln), xs + [h[0] for h, _ in hdr]):
+            templates.append((ln, a, b, _rect(ln, a, b)))
+    for hi, (hr, htext) in enumerate(hdr):
+        if hi in covered or not free(hr):
+            continue
+        tpl = next((t for t in templates if _near_header(hdr, t[3]) == hi and free(t[3])), None)
+        if tpl:
+            ln, a, b, r = tpl
+            style = (ln.styles[ln.chars[a].style] if ln.styles else None)
+            style = style.to_dict() if style else base_style
+            align = _column_align(r, [x for x in table_rows if x is not ln]) or "left"
+        else:
+            r, style, align = hr, base_style, "left"
+        rect = [round(r[0], 3), round(row.bbox[1], 3), round(r[2], 3), round(row.bbox[3], 3)]
+        out_cells.append({"role": None, "header": htext, "example": "", "rect": rect,
+                          "origin": [rect[0], round(baseline, 3)], "style": style, "align": align,
+                          "min_x": None, "max_x": None})
+        taken.append(tuple(rect))
+        covered.add(hi)
+    for ln, a, b, r in templates:  # a column without a header that other lines use
+        if free(r) and _near_header(hdr, r) is None:
+            style = ln.styles[ln.chars[a].style].to_dict() if ln.styles else base_style
+            rect = [round(r[0], 3), round(row.bbox[1], 3), round(r[2], 3), round(row.bbox[3], 3)]
+            out_cells.append({"role": None, "header": "", "example": "", "rect": rect,
+                              "origin": [rect[0], round(baseline, 3)], "style": style,
+                              "align": _column_align(r, [x for x in table_rows if x is not ln]) or "left",
+                              "min_x": None, "max_x": None})
+            taken.append(tuple(rect))
+    out_cells.sort(key=lambda c: c["rect"][0])
+    used: dict[str, int] = {}
+    for i, c in enumerate(out_cells):
+        if c["min_x"] is None:  # room up to the neighbouring columns
+            c["min_x"] = round(out_cells[i - 1]["rect"][2] + 3, 2) if i else 18.0
+            c["max_x"] = round(out_cells[i + 1]["rect"][0] - 3, 2) if i + 1 < len(out_cells) else round(width - 18, 2)
+        key = c["role"] or f"col{i + 1}"
+        used[key] = used.get(key, 0) + 1
+        c["key"] = key if used[key] == 1 else f"{key}{used[key]}"
+        c["label"] = c["header"] or (ROLE_LABEL[c["role"]] if c["role"] else f"Column {i + 1}")
     top, bottom = row.bbox[1], row.bbox[3]
     return {"page": row.page, "top": top, "bottom": bottom, "prev_top": prev_top, "next_top": next_top,
             "next_row_top": next_row_top, "cells": out_cells,
