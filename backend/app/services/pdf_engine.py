@@ -52,6 +52,9 @@ class TextStyle:
     flags: int
     ascender: float = 0.9
     descender: float = -0.2
+    # Outline width in points for "fake bold" text (drawn with fill + stroke, or
+    # drawn twice slightly offset). 0 for ordinary text.
+    stroke: float = 0.0
 
     @property
     def bold(self) -> bool:
@@ -75,7 +78,14 @@ class TextStyle:
         return bool(self.flags & 8) or "courier" in lower or "mono" in lower
 
     def to_dict(self) -> dict[str, Any]:
-        return {"font": self.font, "size": round(self.size, 3), "color": self.color, "flags": self.flags}
+        d = {"font": self.font, "size": round(self.size, 3), "color": self.color, "flags": self.flags}
+        if self.stroke > 0:
+            d["stroke"] = round(self.stroke, 3)
+        return d
+
+    def key(self) -> tuple:
+        """What makes two runs of text look different."""
+        return (self.font, round(self.size, 1), self.color, self.flags & (16 | 2), round(self.stroke, 2))
 
 
 @dataclass
@@ -113,6 +123,9 @@ class Match:
     at_segment_end: bool = False
     source: str = "text"
     confidence: float | None = None
+    # When the matched text mixes styles (e.g. a regular label and a bold value):
+    # one entry per run of identical style, see _style_runs().
+    runs: list[dict[str, Any]] | None = None
     align: str = "auto"  # left | right | center, detected from the column the text sits in
 
     def to_dict(self) -> dict[str, Any]:
@@ -300,8 +313,39 @@ def analyse_pdf(data: bytes) -> DocumentAnalysis:
 # --------------------------------------------------------------------------------------
 
 
+# MuPDF character flags (TEXT_COLLECT_STYLES)
+_CF_SYNTHETIC_BOLD = 8  # the same text drawn twice, slightly offset
+_CF_STROKED = 32  # text outlined (fill + stroke render mode)
+
+
+def _stroke_widths(page: pymupdf.Page) -> list[tuple[pymupdf.Rect, float]]:
+    """Outline widths of stroked text on a page, by position."""
+    try:
+        return [(pymupdf.Rect(t["bbox"]), float(t.get("linewidth") or 0)) for t in page.get_texttrace()
+                if t.get("type") == 1]
+    except Exception:  # pragma: no cover
+        return []
+
+
+def _span_stroke(span: dict[str, Any], traces: list[tuple[pymupdf.Rect, float]] | None) -> float:
+    cf = int(span.get("char_flags", 0))
+    size = float(span.get("size", 10))
+    if cf & _CF_STROKED and traces:
+        r = pymupdf.Rect(span["bbox"])
+        best = max(traces, key=lambda t: (t[0] & r).get_area(), default=None)
+        if best and (best[0] & r).get_area() > 0 and best[1] > 0:
+            return min(best[1], size * 0.12)
+    if cf & _CF_SYNTHETIC_BOLD:
+        return size * 0.03  # close to the look of an overprinted offset copy
+    return 0.0
+
+
 def _raw_lines(page: pymupdf.Page) -> list[Line]:
-    raw = page.get_text("rawdict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_PRESERVE_LIGATURES)
+    raw = page.get_text("rawdict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_PRESERVE_LIGATURES
+                        | pymupdf.TEXT_COLLECT_STYLES)
+    stroked = any(int(sp.get("char_flags", 0)) & _CF_STROKED for b in raw.get("blocks", [])
+                  for ln in b.get("lines", []) for sp in ln.get("spans", []))
+    traces = _stroke_widths(page) if stroked else None
     lines: list[Line] = []
     for block in raw.get("blocks", []):
         if block.get("type") != 0:
@@ -319,6 +363,7 @@ def _raw_lines(page: pymupdf.Page) -> list[Line]:
                     flags=int(span.get("flags", 0)),
                     ascender=float(span.get("ascender", 0.9)),
                     descender=float(span.get("descender", -0.2)),
+                    stroke=_span_stroke(span, traces),
                 )
                 styles.append(style)
                 idx = len(styles) - 1
@@ -399,6 +444,90 @@ def _ocr_font_size(text: str, height: float) -> float:
     return height / ratio
 
 
+# --- OCR style estimation -------------------------------------------------
+# A scan has no font information, so colour and weight are measured from the
+# page image: the ink colour is the median of a word's dark pixels, and the
+# stem thickness (as a fraction of the word height) separates bold from regular.
+
+_OCR_STYLE_DPI = 150
+_ocr_style_cache: dict[str, list[tuple[int, float]]] = {}
+
+
+def _word_ink(rgb, x0: int, y0: int, x1: int, y1: int) -> tuple[int, float] | None:
+    import numpy as np
+
+    box = rgb[max(y0, 0):max(y1, 0), max(x0, 0):max(x1, 0)]
+    if box.size == 0 or box.shape[0] < 3 or box.shape[1] < 2:
+        return None
+    lum = box.astype(np.float32) @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    lo, hi = float(lum.min()), float(np.percentile(lum, 90))
+    if hi - lo < 40:  # no clear ink in the box
+        return None
+    ink = lum < (lo + hi) / 2
+    n = int(ink.sum())
+    if n < 4:
+        return None
+    # colour: the darker half of the ink, so anti-aliased edges don't wash it out
+    core = lum <= np.percentile(lum[ink], 50)
+    r, g, b = (int(np.median(box[..., c][core])) for c in range(3))
+    if max(r, g, b) - min(r, g, b) < 40 and max(r, g, b) < 110:
+        r = g = b = 0  # dark grey / black ink is printed black
+    color = (r << 16) | (g << 8) | b
+    # stem: median length of horizontal ink runs, relative to the height of the ink
+    padded = np.zeros((ink.shape[0], ink.shape[1] + 2), dtype=np.int8)
+    padded[:, 1:-1] = ink
+    d = np.diff(padded, axis=1)
+    runs = (np.where(d.ravel() == -1)[0] - np.where(d.ravel() == 1)[0])
+    runs = runs[runs > 0]
+    rows = np.where(ink.any(axis=1))[0]
+    ink_h = int(rows[-1] - rows[0] + 1) if rows.size else box.shape[0]
+    stem = float(np.median(runs)) / ink_h if runs.size else 0.0
+    return color, round(stem, 4)
+
+
+def estimate_ocr_styles(page: pymupdf.Page, words: list[dict[str, Any]]) -> None:
+    """Add "color" (int RGB) and "stem" (ink thickness / height) to OCR words in place."""
+    todo = [w for w in words if "stem" not in w]
+    if not todo:
+        return
+    import hashlib
+
+    key = hashlib.sha1(
+        repr((page.parent.name, page.number, page.rect, [w["bbox"] for w in todo])).encode()
+        + b"".join(page.parent.xref_stream(x) or b"" for x in page.get_contents())
+    ).hexdigest()
+    found = _ocr_style_cache.get(key)
+    if found is None:
+        try:
+            import numpy as np
+
+            pix = page.get_pixmap(dpi=_OCR_STYLE_DPI, alpha=False, colorspace=pymupdf.csRGB)
+            rgb = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
+        except Exception:  # noqa: BLE001 - styles are a best-effort extra
+            return
+        m = pymupdf.Matrix(_OCR_STYLE_DPI / 72, _OCR_STYLE_DPI / 72) * page.rotation_matrix
+        found = []
+        for w in todo:
+            r = pymupdf.Rect(w["bbox"]) * m
+            ink = _word_ink(rgb, int(r.x0), int(r.y0), int(r.x1 + 0.999), int(r.y1 + 0.999))
+            found.append(ink or (0, 0.0))
+        if len(_ocr_style_cache) > 256:
+            _ocr_style_cache.clear()
+        _ocr_style_cache[key] = found
+    for w, (color, stem) in zip(todo, found):
+        w["color"], w["stem"] = color, stem
+
+
+def _ocr_bold_flags(words: list[dict[str, Any]]) -> dict[int, bool]:
+    stems = sorted(w.get("stem") or 0 for w in words if (w.get("stem") or 0) > 0 and len(w["text"]) >= 2)
+    median = stems[len(stems) // 2] if stems else 0.0
+    out = {}
+    for i, w in enumerate(words):
+        st = w.get("stem") or 0.0
+        out[i] = st >= 0.17 or (median > 0 and st >= 0.14 and st >= 1.35 * median)
+    return out
+
+
 def ocr_words_to_lines(page_no: int, words: list[dict[str, Any]]) -> list[Line]:
     """Convert OCR words ({text, bbox, conf, line_key}) into Line objects."""
     by_line: dict[Any, list[dict[str, Any]]] = {}
@@ -416,13 +545,26 @@ def ocr_words_to_lines(page_no: int, words: list[dict[str, Any]]) -> list[Line]:
                 seg = []
             seg.append(cur)
         segments.append(seg)
+    bold_of = {id(w): b for w, b in zip(words, _ocr_bold_flags(words).values())}
     lines: list[Line] = []
     for ws in segments:
         sizes = sorted(_ocr_font_size(w["text"], w["bbox"][3] - w["bbox"][1]) for w in ws)
         size = max(6.0, sizes[len(sizes) // 2])
-        style = TextStyle(font="Helvetica", size=size, color=0, flags=0)
+        styles: list[TextStyle] = []
+        style_index: dict[tuple, int] = {}
+
+        def style_of(w: dict[str, Any]) -> int:
+            bold = bold_of.get(id(w), False)
+            k = (int(w.get("color") or 0), bold)
+            if k not in style_index:
+                style_index[k] = len(styles)
+                styles.append(TextStyle(font="Helvetica-Bold" if bold else "Helvetica", size=size,
+                                        color=k[0], flags=16 if bold else 0))
+            return style_index[k]
+
         chars: list[CharInfo] = []
         for i, w in enumerate(ws):
+            si = style_of(w)
             x0, y0, x1, y1 = w["bbox"]
             txt = w["text"]
             baseline = y1 - (y1 - y0) * (0.18 if any(c in _DESCENDERS for c in txt) else 0.0)
@@ -433,14 +575,14 @@ def ocr_words_to_lines(page_no: int, words: list[dict[str, Any]]) -> list[Line]:
             cx = x0
             for c, cw in zip(txt, widths):
                 cb = (cx, y0, cx + cw * scale, y1)
-                chars.append(CharInfo(c, cb, (cb[0], baseline), 0))
+                chars.append(CharInfo(c, cb, (cb[0], baseline), si))
                 cx += cw * scale
             if i < len(ws) - 1:
                 nx0 = ws[i + 1]["bbox"][0]
-                chars.append(CharInfo(" ", (x1, y0, nx0, y1), (x1, baseline), 0))
+                chars.append(CharInfo(" ", (x1, y0, nx0, y1), (x1, baseline), si))
         confs = [w["conf"] for w in ws if w.get("conf") is not None and w["conf"] >= 0]
         lines.append(
-            Line(page=page_no, chars=chars, styles=[style], source="ocr",
+            Line(page=page_no, chars=chars, styles=styles, source="ocr",
                  confidence=round(sum(confs) / len(confs), 1) if confs else None)
         )
     lines.sort(key=lambda ln: (round(ln.bbox[1], 0), ln.bbox[0]))
@@ -453,7 +595,9 @@ def extract_lines(doc: pymupdf.Document, ocr: dict[int, list[dict[str, Any]]] | 
     for page in doc:
         lines = merge_visual_lines(_raw_lines(page))
         if not lines and ocr and page.number in ocr:
-            lines = ocr_words_to_lines(page.number, ocr[page.number])
+            words = ocr[page.number]
+            estimate_ocr_styles(page, words)  # no-op for words that already carry styles
+            lines = ocr_words_to_lines(page.number, words)
         result.extend(lines)
     return result
 
@@ -549,6 +693,46 @@ def detect_alignment(rect: Iterable[float], page_lines: list[Line] | None, tol: 
     return best if votes[best] else "auto"
 
 
+def _style_runs(line: Line, start: int, end: int) -> list[dict[str, Any]] | None:
+    """Split line.chars[start:end] (trimmed) into runs of identical style.
+
+    Returns None when the text has a single style. Each run carries its text,
+    the offsets of that text in the trimmed string, its visible rectangle,
+    baseline origin and style. Spaces never start a run of their own.
+    """
+    if not line.styles:
+        return None
+    chars = line.chars[start:end]
+    while chars and chars[0].c.isspace():
+        chars = chars[1:]
+    while chars and chars[-1].c.isspace():
+        chars = chars[:-1]
+    runs: list[dict[str, Any]] = []
+    cur_key = None
+    for i, ch in enumerate(chars):
+        style = line.styles[ch.style]
+        if not ch.c.isspace() and style.key() != cur_key:
+            cur_key = style.key()
+            runs.append({"chars": [], "style": style, "start": i})
+        if runs:
+            runs[-1]["chars"].append(ch)
+    if len(runs) < 2:
+        return None
+    out = []
+    for run in runs:
+        vis = [c for c in run["chars"] if not c.c.isspace()]
+        text = "".join(c.c for c in run["chars"])
+        out.append({
+            "text": text,
+            "start": run["start"],
+            "end": run["start"] + len(text),
+            "rect": [round(v, 3) for v in _union(c.bbox for c in vis)],
+            "origin": [round(vis[0].origin[0], 3), round(vis[0].origin[1], 3)],
+            "style": run["style"].to_dict(),
+        })
+    return out
+
+
 def _match_from_span(line: Line, start: int, end: int, page_width: float,
                      page_lines: list[Line] | None = None) -> Match:
     chars = line.chars[start:end]
@@ -601,6 +785,7 @@ def _match_from_span(line: Line, start: int, end: int, page_width: float,
         source=line.source,
         confidence=line.confidence,
         align=_match_align(line, start, end, rect, page_lines),
+        runs=_style_runs(line, start, end) if mixed or len({line.styles[i].key() for i in style_ids}) > 1 else None,
     )
 
 
@@ -674,7 +859,9 @@ def selection_parts(doc: pymupdf.Document, page_no: int, rect: list[float],
             style = ln.styles[vis[0].style] if ln.styles else TextStyle("Helvetica", 10, 0, 0)
             cell_rect = _union(c.bbox for c in vis)
             whole = i0 == a and i1 == b
+            runs = _style_runs(ln, i0, i1)
             cells.append({
+                **({"runs": runs} if runs else {}),
                 "text": "".join(c.c for c in chars).strip(),
                 "rect": [round(v, 3) for v in cell_rect],
                 "origin": [round(vis[0].origin[0], 3), round(vis[0].origin[1], 3)],
@@ -753,7 +940,7 @@ def change_from_match(match: Match, new_text: str, *, source: str, **extra: Any)
     warnings: list[str] = []
     if match.is_partial_word:
         warnings.append("Match is part of a larger word.")
-    if match.mixed_styles:
+    if match.mixed_styles and not match.runs:
         warnings.append("Match spans text with different fonts or sizes.")
     if match.source == "ocr":
         conf = f" (confidence {match.confidence:.0f}%)" if match.confidence is not None else ""
@@ -783,6 +970,8 @@ def change_from_match(match: Match, new_text: str, *, source: str, **extra: Any)
         "warnings": warnings,
         "needs_review": bool(warnings),
     }
+    if match.runs:
+        change["runs"] = match.runs
     change.update(extra)
     return change
 
@@ -811,7 +1000,8 @@ _BASE14 = {
 def _style_from_dict(d: dict[str, Any] | None) -> TextStyle:
     d = d or {}
     return TextStyle(font=d.get("font", "Helvetica"), size=float(d.get("size", 10)),
-                     color=int(d.get("color", 0)), flags=int(d.get("flags", 0)))
+                     color=int(d.get("color", 0)), flags=int(d.get("flags", 0)),
+                     stroke=float(d.get("stroke", 0) or 0))
 
 
 def _base14_for(style: TextStyle) -> str:
@@ -853,8 +1043,15 @@ _FONT_ALIASES = {
     "verdana": "dejavusans", "tahoma": "dejavusans", "segoeui": "opensans", "georgia": "dejavuserif",
 }
 _METRIC_COMPATIBLE = {"liberationsans", "liberationserif", "liberationmono", "carlito", "caladea"}
-_STYLE_WORDS = {"regular": "", "book": "", "roman": "", "normal": "", "bold": "b", "italic": "i",
-                "oblique": "i", "bolditalic": "bi", "boldoblique": "bi"}
+# Weights, lightest to heaviest. Font names spell them in many ways.
+_WEIGHTS = ["thin", "extralight", "light", "", "medium", "semibold", "b", "extrabold", "black"]
+_WEIGHT_WORDS = [  # longest first, so "semibold" is not read as "bold"
+    ("extralight", "extralight"), ("ultralight", "extralight"), ("hairline", "thin"),
+    ("extrabold", "extrabold"), ("ultrabold", "extrabold"), ("semibold", "semibold"), ("demibold", "semibold"),
+    ("semibd", "semibold"), ("medium", "medium"), ("regular", ""), ("normal", ""), ("book", ""),
+    ("black", "black"), ("heavy", "black"), ("light", "light"), ("thin", "thin"), ("bold", "b"), ("bd", "b"),
+]
+_ITALIC_WORDS = ("italic", "oblique", "it")
 _font_index: dict[tuple[str, str], str] | None = None
 
 
@@ -862,8 +1059,43 @@ def _norm_font_name(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.split("+", 1)[-1].lower())
 
 
+def _style_key(weight: str, italic: bool) -> str:
+    return weight + ("i" if italic else "")
+
+
+def _split_style(name: str) -> tuple[str, str]:
+    """('ArialMT-BoldItalic') -> ('arial', 'bi'); ('JetBrains Mono SemiBold') -> ('jetbrainsmono', 'semibold').
+
+    The style key is the weight ('' regular, 'b' bold, 'semibold', 'light', ...) plus 'i' for italic.
+    """
+    n = _norm_font_name(name)
+    weight: str | None = None
+    italic = False
+    changed = True
+    while changed:
+        changed = False
+        for word in ("psmt", "mt"):
+            if n.endswith(word) and len(n) > len(word) + 3:
+                n, changed = n[: -len(word)], True
+        for word in _ITALIC_WORDS:
+            # "it" only as a suffix after a weight word (e.g. "BoldIt"), never inside a family name
+            if word == "it" and not any(n.endswith(w + "it") for w, _ in _WEIGHT_WORDS):
+                continue
+            if n.endswith(word) and len(n) > len(word) + 2:
+                n, italic, changed = n[: -len(word)], True, True
+        for word, key in _WEIGHT_WORDS:
+            if word in ("bd", "semibd") and not name.lower().rstrip().endswith(word):
+                continue
+            if n.endswith(word) and len(n) > len(word) + 2:
+                n, changed = n[: -len(word)], True
+                if weight is None:
+                    weight = key
+                break
+    return n, _style_key(weight or "", italic)
+
+
 def _system_fonts() -> dict[tuple[str, str], str]:
-    """{(family, style): path} for installed .ttf/.otf files, keyed by normalised file name."""
+    """{(family, style key): path} for installed .ttf/.otf files, keyed by normalised file name."""
     global _font_index
     if _font_index is None:
         import os
@@ -871,34 +1103,25 @@ def _system_fonts() -> dict[tuple[str, str], str]:
         index: dict[tuple[str, str], str] = {}
         for root_dir in FONT_DIRS:
             for root, _, files in os.walk(root_dir):
-                for fn in files:
+                for fn in sorted(files):
                     if not fn.lower().endswith((".ttf", ".otf")):
                         continue
-                    stem = fn.rsplit(".", 1)[0]
-                    family, _, style = stem.partition("-")
-                    style_key = _STYLE_WORDS.get(_norm_font_name(style or "regular"))
-                    if style_key is None:
-                        continue
-                    index.setdefault((_norm_font_name(family), style_key), os.path.join(root, fn))
+                    family, key = _split_style(fn.rsplit(".", 1)[0])
+                    index.setdefault((family, key), os.path.join(root, fn))
         _font_index = index
     return _font_index
 
 
-def _split_style(name: str) -> tuple[str, str]:
-    """('ArialMT-BoldItalic') -> ('arialmt', 'bi'); style words inside the name are stripped."""
-    n = _norm_font_name(name)
-    style = ""
-    changed = True
-    while changed:
-        changed = False
-        for word, key in (("psmt", ""), ("mt", ""), ("bolditalic", "bi"), ("boldoblique", "bi"), ("bold", "b"),
-                          ("italic", "i"), ("oblique", "i"), ("regular", "")):
-            if n.endswith(word) and len(n) > len(word) + 2:
-                n = n[: -len(word)]
-                style = style or key
-                changed = True
-                break
-    return n, style
+def _nearest_styles(key: str) -> list[str]:
+    """Style keys to try for a wanted key, closest weight first, same slant before the other."""
+    italic = key.endswith("i") and key[:-1] in _WEIGHTS
+    weight = key[:-1] if italic else key
+    if weight not in _WEIGHTS:
+        weight = ""
+    w = _WEIGHTS.index(weight)
+    order = sorted(range(len(_WEIGHTS)), key=lambda i: (abs(i - w), i < w))  # ties: prefer heavier
+    keys = [_style_key(_WEIGHTS[i], italic) for i in order]
+    return keys + [_style_key(_WEIGHTS[i], not italic) for i in order]
 
 
 class FontResolver:
@@ -936,24 +1159,28 @@ class FontResolver:
     def _system_font(self, style: TextStyle, text: str) -> dict[str, Any] | None:
         fonts = _system_fonts()
         family, name_style = _split_style(style.font)
-        wanted = name_style or ("b" if style.bold else "") + ("i" if style.italic else "")
+        wanted = name_style or _style_key("b" if style.bold else "", style.italic)
+        if name_style and not name_style.endswith("i") and style.italic:
+            wanted += "i"
         for fam in (family, _FONT_ALIASES.get(family)):
             if not fam:
                 continue
-            path = fonts.get((fam, wanted)) or fonts.get((fam, ""))
-            if not path:
-                continue
-            try:
-                font = pymupdf.Font(fontfile=path)
-                if not all(c.isspace() or font.has_glyph(ord(c)) for c in text):
+            for key in _nearest_styles(wanted)[:6]:  # close weights only; never swap the slant here
+                path = fonts.get((fam, key))
+                if not path:
                     continue
-            except Exception:
-                continue
-            exact = fam == family or fam in _METRIC_COMPATIBLE
-            note = None if exact else (f"Original font '{style.font.split('+', 1)[-1]}' lacks some characters; "
-                                       f"used the similar font '{font.name}'.")
-            return {"fontname": "S" + re.sub(r"[^A-Za-z0-9]", "", font.name)[:20], "font": font,
-                    "buffer": None, "substituted": not exact, "note": note}
+                try:
+                    font = pymupdf.Font(fontfile=path)
+                    if not all(c.isspace() or font.has_glyph(ord(c)) for c in text):
+                        continue
+                except Exception:
+                    continue
+                exact = (fam == family or fam in _METRIC_COMPATIBLE) and key == wanted
+                note = None if exact else (
+                    f"Original font '{style.font.split('+', 1)[-1]}' lacks some characters; "
+                    f"used the similar font '{font.name}'.")
+                return {"fontname": "S" + re.sub(r"[^A-Za-z0-9]", "", font.name)[:20], "font": font,
+                        "buffer": None, "substituted": not exact, "note": note}
         return None
 
     def resolve(self, page: pymupdf.Page, style: TextStyle, text: str) -> dict[str, Any]:
@@ -1057,9 +1284,9 @@ def _plan_text(change: dict[str, Any], resolver: FontResolver, page: pymupdf.Pag
 
     # A stand-in font has different glyph widths: stretch/squeeze it horizontally so the
     # original text would have had its original width, keeping the look and the spacing.
-    hscale = 1.0
+    hscale = float(change["hscale"]) if change.get("hscale") else 1.0
     original = (change.get("original_text") or "").strip()
-    if font_info["substituted"] and original and not change.get("ocr") and rect.width > 2:
+    if "hscale" not in change and font_info["substituted"] and original and not change.get("ocr") and rect.width > 2:
         natural = font.text_length(original, fontsize=size)
         if natural > 0:
             hscale = min(1.2, max(0.8, rect.width / natural))
@@ -1089,7 +1316,9 @@ def _plan_text(change: dict[str, Any], resolver: FontResolver, page: pymupdf.Pag
             width = font.text_length(new_text, fontsize=size) * hscale
             warnings.append("Replacement text is longer than the available space and may overlap nearby content.")
             overflow = True
-    if align == "right":
+    if change.get("at_x") is not None:  # placed by the caller (styled runs)
+        x = float(change["at_x"])
+    elif align == "right":
         x = rect.x1 - width
     elif align == "center":
         x = rect.x0 + (rect.width - width) / 2
@@ -1155,6 +1384,20 @@ def _textwriter_offset(doc: pymupdf.Document, page_no: int) -> pymupdf.Point:
         return pymupdf.Point(0, 0)
 
 
+def _write_stroked(doc: pymupdf.Document, page: pymupdf.Page, writer: pymupdf.TextWriter,
+                   rgb: tuple[float, float, float], morph: Any, width: float) -> None:
+    """Write text filled and outlined (render mode 2) with the given outline width."""
+    before = set(page.get_contents())
+    writer.write_text(page, color=rgb, morph=morph, render_mode=2)
+    for xref in page.get_contents():
+        if xref in before:
+            continue
+        stream = doc.xref_stream(xref)
+        patched = re.sub(rb"\n[0-9.]+ w\n", f"\n{width:.3f} w\n".encode(), stream, count=1)
+        if patched != stream:
+            doc.update_stream(xref, patched)
+
+
 def _apply_page(
     doc: pymupdf.Document,
     page_no: int,
@@ -1215,7 +1458,12 @@ def _apply_page(
                 at = pymupdf.Point(plan["x"] + off.x, plan["y"] + off.y)
                 writer.append(at, ch["new_text"], font=fi["font"], fontsize=plan["size"])
                 morph = (at, pymupdf.Matrix(plan["hscale"], 1)) if plan["hscale"] != 1.0 else None
-                writer.write_text(page, color=plan["rgb"], morph=morph)
+                stroke = _style_from_dict(ch.get("style")).stroke
+                if stroke > 0:  # fake bold: outline the glyphs as the original did
+                    style_size = float((ch.get("style") or {}).get("size") or plan["size"]) or plan["size"]
+                    _write_stroked(doc, page, writer, plan["rgb"], morph, stroke * plan["size"] / style_size)
+                else:
+                    writer.write_text(page, color=plan["rgb"], morph=morph)
             res.applied = True
             res.mode_used = "overlay" if ch in overlay else "native"
             res.font_used = fi["font"].name
@@ -1255,6 +1503,8 @@ def _expand_rows(ch: dict[str, Any], doc: pymupdf.Document, resolver: "FontResol
     def sub(i: int, cell: dict[str, Any], text: str, **kw: Any) -> dict[str, Any]:
         d = dict(keep, id=f"{ch['id']}~{i}", rect=cell["rect"], origin=cell["origin"], style=cell["style"],
                  original_text=cell["text"], new_text=text, numeric=cell.get("numeric", False), at_segment_end=True)
+        if cell.get("runs"):
+            d["runs"] = cell["runs"]
         align = cell.get("align") or "auto"
         d["align"] = align if align != "auto" else ("right" if cell.get("numeric") else "left")
         d.update(kw)
@@ -1354,6 +1604,153 @@ def _expand_rows(ch: dict[str, Any], doc: pymupdf.Document, resolver: "FontResol
     return subs, warnings
 
 
+def _new_text_styles(old: str, new: str, run_of: list[int]) -> list[int]:
+    """Give every character of ``new`` the run (style) it most likely belongs to.
+
+    Unchanged text at the start and end keeps its own style; the edited middle
+    takes the style of the text it replaces (for a pure insertion: the text it
+    is typed after, or before when it follows a space).
+    """
+    lo, ln = len(old), len(new)
+    p = 0
+    while p < min(lo, ln) and old[p] == new[p]:
+        p += 1
+    q = 0
+    while q < min(lo, ln) - p and old[lo - 1 - q] == new[ln - 1 - q]:
+        q += 1
+    if lo - q > p:  # replaced text: style of its first visible character
+        idx = next((i for i in range(p, lo - q) if not old[i].isspace()), p)
+        middle = run_of[idx]
+    elif p > 0 and not old[p - 1].isspace():
+        middle = run_of[p - 1]
+    else:
+        middle = run_of[min(p, lo - 1)]
+    out = []
+    for j in range(ln):
+        if j < p:
+            out.append(run_of[j])
+        elif j >= ln - q:
+            out.append(run_of[j - ln + lo])
+        else:
+            out.append(middle)
+    return out
+
+
+def _expand_runs(ch: dict[str, Any], doc: pymupdf.Document, resolver: "FontResolver", min_font_scale: float
+                 ) -> tuple[list[dict[str, Any]] | None, list[str]]:
+    """Write a change whose original text mixes styles as one piece per style.
+
+    Text before the first edited run is left untouched; from there the new
+    text is laid out piece by piece, each in the font, size, colour and
+    weight of the run it belongs to, keeping the original spacing between runs.
+    """
+    runs: list[dict[str, Any]] = ch.get("runs") or []
+    old = "".join(r["text"] for r in runs)
+    new = (ch.get("new_text") or "").strip()
+    if len(runs) < 2 or old != (ch.get("original_text") or "").strip() or "\n" in new or new == old:
+        return None, []
+    page = doc[int(ch["page"])]
+    run_of: list[int] = []
+    for k, r in enumerate(runs):
+        run_of += [k] * (r["end"] - r["start"])
+    if len(run_of) != len(old):
+        return None, []
+    styles = _new_text_styles(old, new, run_of)
+    lo, ln = len(old), len(new)
+    p = 0
+    while p < min(lo, ln) and old[p] == new[p]:
+        p += 1
+    k0 = run_of[min(p, lo - 1)]
+    s0 = runs[k0]["start"]  # new[:s0] == old[:s0]: untouched
+
+    # group the rewritten text into pieces of one style; spaces stay with the piece they follow
+    pieces: list[dict[str, Any]] = []
+    for j in range(s0, ln):
+        k = styles[j]
+        if pieces and (new[j].isspace() or pieces[-1]["run"] == k):
+            pieces[-1]["text"] += new[j]
+        else:
+            pieces.append({"run": k, "text": new[j]})
+
+    def measure(piece: dict[str, Any], scale: float) -> None:
+        run = runs[piece["run"]]
+        style = _style_from_dict(run["style"])
+        text = piece["text"].strip()
+        info = resolver.resolve(page, style, text or run["text"].strip() or " ")
+        font = info["font"]
+        piece["size"] = style.size * scale
+        hscale = 1.0
+        ref = run["text"].strip()
+        width_ref = run["rect"][2] - run["rect"][0]
+        if info["substituted"] and ref and width_ref > 2:
+            natural = font.text_length(ref, fontsize=style.size)
+            if natural > 0:
+                hscale = min(1.2, max(0.8, width_ref / natural))
+        piece["hscale"] = hscale
+        piece["width"] = font.text_length(text, fontsize=piece["size"]) * hscale
+        trailing = len(piece["text"]) - len(piece["text"].rstrip())
+        piece["space"] = font.text_length(" " * trailing, fontsize=piece["size"]) * hscale
+
+    def gap_after(i: int, scale: float) -> float:
+        a, b = pieces[i], pieces[i + 1]
+        if b["run"] == a["run"] + 1:  # same boundary as in the original: keep its spacing
+            return (runs[b["run"]]["rect"][0] - runs[a["run"]]["rect"][2]) * scale
+        return a["space"]
+
+    def layout(scale: float) -> float:
+        for piece in pieces:
+            measure(piece, scale)
+        return sum(pc["width"] for pc in pieces) + sum(gap_after(i, scale) for i in range(len(pieces) - 1))
+
+    warnings: list[str] = []
+    rest = runs[k0:]
+    union = list(_union(r["rect"] for r in rest))
+    x_start = runs[k0]["rect"][0]
+    align = ch.get("align") or "auto"
+    if align == "auto":
+        align = "right" if ch.get("numeric") and ch.get("at_segment_end") else "left"
+    scale = 1.0
+    total = layout(scale) if pieces else 0.0
+    page_w = page.rect.width
+    if align == "right":
+        available = union[2] - max(float(ch.get("min_x", 18.0)), 18.0)
+    else:
+        available = float(ch.get("max_x", page_w - 18.0)) - x_start
+    if pieces and total > available > 0 and not ch.get("font_size"):
+        scale = max(min_font_scale, available / total)
+        total = layout(scale)
+        warnings.append(f"Font size reduced to {scale * 100:.0f}% so the replacement fits the available space."
+                        if total <= available + 0.5 else
+                        "Replacement text is longer than the available space and may overlap nearby content.")
+    if align == "right":
+        x_start = union[2] - total
+    elif align == "center":
+        x_start = (union[0] + union[2]) / 2 - total / 2
+
+    keep = {k: v for k, v in ch.items() if k not in (
+        "runs", "rows", "id", "rect", "origin", "style", "new_text", "original_text", "align", "min_x", "max_x",
+        "font_size", "hscale", "at_x", "insert_only")}
+    subs: list[dict[str, Any]] = []
+    if not pieces:  # everything from the first edited run was deleted
+        subs.append(dict(keep, id=f"{ch['id']}^0", rect=union, origin=runs[k0]["origin"], style=runs[k0]["style"],
+                         original_text=old[s0:], new_text="", align="left"))
+        return subs, warnings
+    x = x_start
+    for i, pc in enumerate(pieces):
+        run = runs[pc["run"]]
+        d = dict(keep, id=f"{ch['id']}^{i}", style=run["style"], new_text=pc["text"].strip(),
+                 original_text=run["text"], origin=[x, run["origin"][1]], align="left", at_x=x,
+                 font_size=pc["size"], hscale=pc["hscale"], min_x=x, max_x=x + pc["width"] + 1)
+        if i == 0:
+            d["rect"] = union  # removes all the original text from the first edited run on
+        else:
+            d["rect"] = [x, union[1], x + max(pc["width"], 1.0), union[3]]
+            d["insert_only"] = True
+        subs.append(d)
+        x += pc["width"] + (gap_after(i, scale) if i + 1 < len(pieces) else 0)
+    return subs, warnings
+
+
 def _merge_results(cid: str, results: list[ChangeResult]) -> ChangeResult:
     if not results:
         return ChangeResult(id=cid, applied=True, warnings=["No text was changed."])
@@ -1393,16 +1790,39 @@ def apply_changes(
     expanded: list[dict[str, Any]] = []
     parts_of: dict[str, list[str]] = {}
     layout_warnings: dict[str, list[str]] = {}
+    def styled(c: dict[str, Any]) -> list[dict[str, Any]]:
+        """Split a change over mixed-style text into one change per style (see _expand_runs)."""
+        if not c.get("runs") or not (0 <= int(c["page"]) < work.page_count):
+            return [c]
+        try:
+            pieces, warns = _expand_runs(c, work, resolver, min_font_scale)
+        except Exception:  # pragma: no cover - fall back to a single style
+            pieces, warns = None, []
+        if pieces is None:
+            return [c]
+        layout_warnings.setdefault(c["id"], []).extend(warns)
+        return pieces
+
     for ch in active:
         if ch.get("rows") and 0 <= int(ch["page"]) < work.page_count:
             subs, warns = _expand_rows(ch, work, resolver)
-            layout_warnings[ch["id"]] = warns
+            layout_warnings[ch["id"]] = list(warns)
             if subs is not None:
-                parts_of[ch["id"]] = [s["id"] for s in subs]
-                expanded.extend(subs)
+                leaves: list[dict[str, Any]] = []
+                for s in subs:
+                    pieces = styled(s)
+                    for w in layout_warnings.pop(s["id"], []):
+                        if w not in layout_warnings[ch["id"]]:
+                            layout_warnings[ch["id"]].append(w)
+                    leaves.extend(pieces)
+                parts_of[ch["id"]] = [s["id"] for s in leaves]
+                expanded.extend(leaves)
                 continue
             ch = {k: v for k, v in ch.items() if k != "rows"}
-        expanded.append(ch)
+        pieces = styled(ch)
+        if len(pieces) != 1 or pieces[0] is not ch:
+            parts_of[ch["id"]] = [s["id"] for s in pieces]
+        expanded.extend(pieces)
 
     by_page: dict[int, list[dict[str, Any]]] = {}
     for ch in expanded:

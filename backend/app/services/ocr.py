@@ -13,6 +13,7 @@ from typing import Any
 import pymupdf
 
 from app.core.config import get_settings
+from app.services import pdf_engine
 
 
 def ocr_available() -> bool:
@@ -90,6 +91,7 @@ def _ocr_document(data: bytes, pages: list[int] | None = None) -> dict[int, list
                         "line_key": f"{info['block_num'][i]}-{info['par_num'][i]}-{info['line_num'][i]}",
                     }
                 )
+            pdf_engine.estimate_ocr_styles(page, words)
             result[page.number] = words
     finally:
         doc.close()

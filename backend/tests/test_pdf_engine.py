@@ -308,3 +308,76 @@ def test_substitute_font_is_scaled_to_original_width(monkeypatch):
     assert res[0].font_substituted and "Times" in res[0].font_used
     o, n = _span_box(_spans(data), "€265,37"), _span_box(_spans(out), "€265,38")
     assert abs((n[1] - n[0]) - (o[1] - o[0])) < 1.0, (o, n)
+
+
+# --- styles: bold, colour, weight, fake bold, mixed styles, scans -------------
+
+
+def _edit(data: bytes, find: str, new: str) -> pymupdf.Document:
+    doc = E.open_pdf(data)
+    m = E.find_matches(doc, find, lines=E.extract_lines(doc))[0]
+    out, _ = E.apply_changes(data, [E.change_from_match(m, new, source="test") | {"status": "approved"}])
+    return E.open_pdf(out)
+
+
+def _span(doc: pymupdf.Document, text: str) -> dict:
+    flags = pymupdf.TEXTFLAGS_DICT | pymupdf.TEXT_COLLECT_STYLES
+    for b in doc[0].get_text("rawdict", flags=flags)["blocks"]:
+        for ln in b.get("lines", []):
+            for s in ln["spans"]:
+                if text in "".join(c["c"] for c in s["chars"]):
+                    return s
+    raise AssertionError(f"{text!r} not found")
+
+
+def test_edit_keeps_bold_and_colour():
+    d = pymupdf.open()
+    d.new_page().insert_text((72, 100), "Amount Due", fontname="hebo", fontsize=14, color=(0.8, 0.1, 0.1))
+    s = _span(_edit(d.tobytes(), "Amount Due", "Balance Due"), "Balance Due")
+    assert "Bold" in s["font"] and s["color"] == 0xCC1A1A
+
+
+def test_fake_bold_outline_is_kept():
+    d = pymupdf.open()
+    d.new_page().insert_text((72, 100), "Fake bold", fontname="helv", fontsize=13,
+                             render_mode=2, border_width=0.04)
+    out = _edit(d.tobytes(), "Fake bold", "Still bold")
+    strokes = [t for t in out[0].get_texttrace() if t["type"] == 1]
+    assert strokes and "Still bold" == "".join(chr(c[0]) for c in strokes[0]["chars"])
+
+
+def test_font_name_weight_parsing():
+    assert E._split_style("ArialMT-BoldItalic") == ("arial", "bi")
+    assert E._split_style("JetBrains Mono SemiBold") == ("jetbrainsmono", "semibold")
+    assert E._split_style("Montserrat-ExtraBoldItalic") == ("montserrat", "extraboldi")
+
+
+def test_mixed_style_line_keeps_each_style():
+    d = pymupdf.open()
+    p = d.new_page()
+    p.insert_text((72, 100), "Customer:", fontname="helv", fontsize=12)
+    p.insert_text((140, 100), "John Smith", fontname="hebo", fontsize=12, color=(0.1, 0.2, 0.7))
+    out = _edit(d.tobytes(), "Customer: John Smith", "Customer: Jane Public")
+    label, value = _span(out, "Customer:"), _span(out, "Jane Public")
+    assert "Bold" not in label["font"] and label["color"] == 0
+    assert "Bold" in value["font"] and value["color"] == 0x1A33B3
+
+
+def test_scanned_words_get_colour_and_weight():
+    src = pymupdf.open()
+    p = src.new_page(width=400, height=200)
+    p.insert_text((40, 60), "Regular words", fontname="helv", fontsize=16)
+    p.insert_text((40, 110), "Bold red words", fontname="hebo", fontsize=16, color=(0.8, 0.07, 0.07))
+    pix = p.get_pixmap(dpi=200)
+    scan = pymupdf.open()
+    sp = scan.new_page(width=400, height=200)
+    sp.insert_image(sp.rect, pixmap=pix)
+    doc = E.open_pdf(scan.tobytes())
+    # word boxes as tesseract would report them, taken from the vector original
+    words = [{"text": w[4], "bbox": list(w[:4]), "conf": 95, "line_key": f"{w[5]}-{w[6]}"}
+             for w in p.get_text("words")]
+    lines = E.extract_lines(doc, {0: words})
+    by_text = {ln.text.strip(): ln.styles for ln in lines}
+    assert not by_text["Regular words"][0].bold and by_text["Regular words"][0].color == 0
+    red = by_text["Bold red words"][0]
+    assert red.bold and red.color >> 16 > 0xA0 and red.color & 0xFFFF < 0x3030
