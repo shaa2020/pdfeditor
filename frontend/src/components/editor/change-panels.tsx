@@ -1,8 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Check, CheckCheck, RotateCcw, Trash2, X } from "lucide-react";
-import type { Change, ChangeResult, JobItem } from "@/lib/types";
+import { AlertTriangle, Calculator, Check, CheckCheck, Eraser, Image as ImageIcon, RotateCcw, Stamp, Square, Trash2, Type, X } from "lucide-react";
+import type { Change, ChangeResult, JobItem, StampColor, StyleOverride } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
@@ -10,8 +10,24 @@ import { Label } from "@/components/ui/label";
 import { Notice } from "@/components/common";
 import { cn } from "@/lib/utils";
 import { itemApi } from "./item-actions";
+import { StyleControls } from "./page-tools";
 
-const SOURCE_LABEL: Record<string, string> = { field: "Field", rule: "Rule", manual: "Manual area", find_replace: "Find & replace" };
+const SOURCE_LABEL: Record<string, string> = {
+  field: "Field", rule: "Rule", manual: "Selected text", find_replace: "Find & replace", insert: "Added text",
+  whiteout: "White-out", stamp: "Stamp", image: "Image",
+};
+const isGraphic = (c: Change) => !!c.kind && c.kind !== "text";
+export const changeTitle = (c: Change) => c.field_label ?? SOURCE_LABEL[c.source] ?? "Change";
+
+function KindIcon({ change }: { change: Change }) {
+  const cls = "h-3.5 w-3.5 shrink-0";
+  if (change.kind === "image") return <ImageIcon className={cls} />;
+  if (change.kind === "stamp") return <Stamp className={cls} />;
+  if (change.kind === "whiteout") return <Square className={cls} />;
+  if (change.auto === "totals") return <Calculator className={cls} />;
+  if (change.source === "insert") return <Type className={cls} />;
+  return null;
+}
 
 export function ChangeStatusBadge({ change }: { change: Change }) {
   if (change.status === "approved") return <Badge variant="success"><Check /> Approved</Badge>;
@@ -52,14 +68,20 @@ export function ChangeList({
                 onClick={() => onSelect(c)}
               >
                 <div className="mb-1 flex items-center justify-between gap-2">
-                  <span className="truncate text-muted-foreground">{c.field_label ?? SOURCE_LABEL[c.source] ?? c.source}{c.rule_find ? ` · “${c.rule_find}”` : ""}</span>
+                  <span className="flex min-w-0 items-center gap-1 truncate text-muted-foreground"><KindIcon change={c} />{changeTitle(c)}{c.rule_find ? ` · “${c.rule_find}”` : ""}</span>
                   <ChangeStatusBadge change={c} />
                 </div>
-                <div className="flex flex-wrap items-center gap-1">
-                  <span className="max-w-full truncate rounded bg-destructive/10 px-1 text-destructive line-through">{c.original_text || "(empty)"}</span>
-                  <span className="text-muted-foreground">→</span>
-                  <span className="max-w-full truncate rounded bg-success/12 px-1 text-success">{c.new_text || "(remove)"}</span>
-                </div>
+                {isGraphic(c) ? (
+                  <div className="text-muted-foreground">{c.kind === "whiteout" ? "Area covered" : c.kind === "stamp" ? `“${c.new_text}”` : c.cover ? "Replaces what is underneath" : "Placed on top"}</div>
+                ) : c.source === "insert" ? (
+                  <span className="max-w-full truncate rounded bg-success/12 px-1 text-success">+ {c.new_text}</span>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="max-w-full truncate rounded bg-destructive/10 px-1 text-destructive line-through">{c.original_text || "(empty)"}</span>
+                    <span className="text-muted-foreground">→</span>
+                    <span className="max-w-full truncate rounded bg-success/12 px-1 text-success">{c.new_text || "(deleted)"}</span>
+                  </div>
+                )}
                 {!readOnly && onDecide && c.status === "pending" && (
                   <div className="mt-1.5 flex gap-1">
                     <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={(e) => { e.stopPropagation(); onDecide(c, "approved"); }}><Check className="!size-3" /> Approve</Button>
@@ -112,20 +134,33 @@ export function ChangeDetail({
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <div className="text-sm font-semibold">{change.field_label ?? SOURCE_LABEL[change.source] ?? "Change"}</div>
+        <div className="flex items-center gap-1.5 text-sm font-semibold"><KindIcon change={change} />{changeTitle(change)}</div>
         <ChangeStatusBadge change={change} />
       </div>
       <div className="text-xs text-muted-foreground">Page {change.page + 1}{change.ocr ? " · OCR text" : ""}{change.confidence != null ? ` · confidence ${Math.round(change.confidence)}%` : ""}</div>
 
-      <div className="space-y-1.5">
+      {change.kind === "stamp" && <StampEditor change={change} readOnly={readOnly} onSave={(patch) => run(() => ia.update(change.id, patch))} />}
+      {(change.kind === "image" || change.kind === "whiteout") && (
+        <p className="text-sm text-muted-foreground">
+          {change.kind === "whiteout" ? "Everything inside this box is covered with the page background, and text under it is removed." : change.cover ? "The image replaces what was underneath (for example an old logo)." : "The image is placed on top of the page."}
+          {" "}Use <b>Move</b> below to nudge it.
+        </p>
+      )}
+      {!isGraphic(change) && (<>
+      {change.source !== "insert" && <div className="space-y-1.5">
         <Label className="text-xs text-muted-foreground">Original value</Label>
         <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm break-words whitespace-pre-wrap">{change.original_text || <span className="text-muted-foreground">(empty area)</span>}</div>
         {change.context && change.context !== change.original_text && (
           <div className="text-[11px] text-muted-foreground break-words">Context: {change.context.replace("[[", "«").replace("]]", "»")}</div>
         )}
-      </div>
+      </div>}
       <div className="space-y-1.5">
-        <Label htmlFor="new-text" className="text-xs text-muted-foreground">Replacement value</Label>
+        <div className="flex items-center justify-between">
+          <Label htmlFor="new-text" className="text-xs text-muted-foreground">{change.source === "insert" ? "Text" : "Replacement value"}</Label>
+          {!readOnly && change.source !== "insert" && change.new_text !== "" && (
+            <button type="button" className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-destructive" onClick={() => run(() => ia.update(change.id, { new_text: "" }))}><Eraser className="h-3 w-3" /> Delete this text</button>
+          )}
+        </div>
         {change.source === "manual" ? (
           <div className="space-y-2">
             <Textarea id="new-text" value={text} onChange={(e) => setText(e.target.value)} disabled={readOnly}
@@ -143,6 +178,23 @@ export function ChangeDetail({
           </div>
         )}
       </div>
+      {!readOnly && (
+        <div className="space-y-1.5">
+          <Label className="text-xs text-muted-foreground">Text style</Label>
+          <StyleControls
+            value={{ ...(change.style_override ?? {}), color: change.style_override?.color ?? change.style?.color, size: change.style_override?.size ?? change.font_size ?? undefined }}
+            fallbackFont={change.style?.font?.split("+").pop()}
+            onChange={(patch) => {
+              const next: StyleOverride = { ...(change.style_override ?? {}), ...patch };
+              (Object.keys(next) as (keyof StyleOverride)[]).forEach((k) => next[k] === undefined && delete next[k]);
+              run(() => ia.update(change.id, { style_override: next }));
+            }}
+            onReset={change.style_override ? () => run(() => ia.update(change.id, { style_override: {}, font_size: 0 })) : undefined}
+          />
+          <p className="text-[11px] text-muted-foreground">Leave these alone to keep the original look. {result?.font_used ? `Now written in ${result.font_used}.` : ""}</p>
+        </div>
+      )}
+      </>)}
 
       {warnings.length > 0 && (
         <Notice variant={change.needs_review ? "warning" : "info"}>
@@ -168,8 +220,9 @@ export function ChangeDetail({
       {!readOnly && (
         <>
           <details className="rounded-lg border p-3 text-sm">
-            <summary className="cursor-pointer text-xs font-medium">Adjust position & style</summary>
+            <summary className="cursor-pointer text-xs font-medium">{isGraphic(change) ? "Move" : "Adjust position"}</summary>
             <div className="mt-3 grid grid-cols-2 gap-2">
+              {!isGraphic(change) && (<>
               <div className="space-y-1">
                 <Label className="text-xs">Alignment</Label>
                 <NativeSelect className="h-8 text-xs" value={change.align} onChange={(e) => run(() => ia.update(change.id, { align: e.target.value as Change["align"] }))}>
@@ -187,8 +240,7 @@ export function ChangeDetail({
                   <option value="overlay">Overlay</option>
                 </NativeSelect>
               </div>
-              <NumberField label="Font size (pt)" value={change.font_size ?? 0} placeholder={String(Math.round((change.style?.size ?? 10) * 10) / 10)} step={0.5} onCommit={(v) => run(() => ia.update(change.id, { font_size: v || 0 }))} />
-              <div />
+              </>)}
               <NumberField label="Move right (pt)" value={change.dx} step={0.5} onCommit={(v) => run(() => ia.update(change.id, { dx: v }))} />
               <NumberField label="Move down (pt)" value={change.dy} step={0.5} onCommit={(v) => run(() => ia.update(change.id, { dy: v }))} />
             </div>
@@ -244,6 +296,30 @@ export function DecisionBar({ changes, onApproveUnflagged, onApproveAll, onRejec
       {pending.length > flagged.length && <Button size="sm" variant="outline" disabled={busy} onClick={onApproveUnflagged}><CheckCheck /> Approve unflagged</Button>}
       {pending.length > 0 && <Button size="sm" variant="outline" disabled={busy} onClick={onApproveAll}><Check /> Approve all</Button>}
       {pending.length > 0 && <Button size="sm" variant="ghost" disabled={busy} onClick={onRejectAll}><X /> Reject all</Button>}
+    </div>
+  );
+}
+
+const STAMP_COLORS: StampColor[] = ["red", "green", "blue", "black"];
+const STAMP_SWATCH: Record<StampColor, string> = { red: "#cc1c1c", green: "#0d8040", blue: "#1a40b3", black: "#1a1a1a" };
+
+function StampEditor({ change, readOnly, onSave }: { change: Change; readOnly?: boolean; onSave: (patch: { new_text?: string; stamp_color?: StampColor }) => void }) {
+  const [text, setText] = useState(change.new_text);
+  useEffect(() => setText(change.new_text), [change.id, change.new_text]);
+  return (
+    <div className="space-y-2">
+      <Label htmlFor="stamp-text" className="text-xs text-muted-foreground">Stamp text</Label>
+      <div className="flex gap-2">
+        <Input id="stamp-text" value={text} maxLength={40} disabled={readOnly} onChange={(e) => setText(e.target.value.toUpperCase())} />
+        {!readOnly && text && text !== change.new_text && <Button size="sm" className="h-9" onClick={() => onSave({ new_text: text })}>Save</Button>}
+      </div>
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        Colour
+        {STAMP_COLORS.map((c) => (
+          <button key={c} type="button" disabled={readOnly} aria-label={c} onClick={() => onSave({ stamp_color: c })}
+            className={cn("h-6 w-6 rounded-full border-2", (change.stamp_color ?? "red") === c ? "border-foreground" : "border-transparent")} style={{ background: STAMP_SWATCH[c] }} />
+        ))}
+      </div>
     </div>
   );
 }

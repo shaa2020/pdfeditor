@@ -349,13 +349,10 @@ def update_change(job_id: uuid.UUID, item_id: uuid.UUID, change_id: str, body: C
     if not change:
         raise HTTPException(404, "Change not found.")
     for field, value in body.model_dump(exclude_none=True).items():
-        if field == "style_override":
-            merged = {**(change.get("style_override") or {}), **value}
-            change[field] = {k: v for k, v in merged.items() if v is not None} or None
+        if field == "style_override":  # the full override is sent each time; {} means back to the original
+            change[field] = {k: v for k, v in value.items() if v is not None} or None
         else:
             change[field] = value
-    if body.style_override is not None and not body.style_override.model_dump(exclude_none=True):
-        change["style_override"] = None  # an empty override resets the style to the original
     if body.font_size == 0:
         change["font_size"] = None
     if body.status:

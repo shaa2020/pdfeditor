@@ -493,7 +493,7 @@ def test_insert_whiteout_stamp_image_and_style(client):
     assert [c["kind"] for c in changes] == ["text", "whiteout", "stamp", "image"]
     assert "image_bytes" not in changes[3] and changes[3]["asset_key"]
     # restyle the inserted text
-    r = client.patch(f"{base}/changes/{changes[0]['id']}", json={"style_override": {"italic": True}})
+    r = client.patch(f"{base}/changes/{changes[0]['id']}", json={"style_override": {"font": "Times", "bold": True, "italic": True, "color": 0x1133BB}})
     assert r.json()["changes"][0]["style_override"]["italic"] is True
     client.post(f"{base}/changes/decide", json={"status": "approved"})
     res = {x["id"]: x for x in client.get(f"{base}/preview-results").json()}

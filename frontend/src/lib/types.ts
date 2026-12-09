@@ -153,7 +153,16 @@ export interface Change {
   dy: number;
   style: { font: string; size: number; color: number; flags: number };
   context: string;
-  source: "field" | "rule" | "manual" | "find_replace";
+  source: "field" | "rule" | "manual" | "find_replace" | "insert" | "whiteout" | "stamp" | "image";
+  /** text (default), or a graphic: white-out box, image (logo/signature) or stamp */
+  kind?: "text" | "whiteout" | "image" | "stamp";
+  style_override?: StyleOverride | null;
+  /** "totals" for figures calculated by the totals helper */
+  auto?: string;
+  insert_only?: boolean;
+  stamp_color?: StampColor;
+  asset_key?: string;
+  cover?: boolean;
   field_type?: string;
   field_label?: string;
   rule_id?: string;
@@ -166,6 +175,30 @@ export interface Change {
   needs_review: boolean;
   field_id?: string;
   decided?: boolean;
+}
+
+export type StampColor = "red" | "green" | "blue" | "black";
+
+export interface StyleOverride {
+  font?: string;
+  bold?: boolean;
+  italic?: boolean;
+  color?: number;
+  size?: number;
+}
+
+export interface FontFamily {
+  name: string;
+  label: string;
+}
+
+export interface TotalsProposal {
+  field_id: string;
+  field_type: string;
+  label: string;
+  old: string;
+  new: string;
+  reason: string;
 }
 
 export interface Rule {

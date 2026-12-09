@@ -72,6 +72,21 @@ export interface PdfViewerProps {
   onViewInfo?: (info: { numPages: number; scale: number }) => void;
   /** Right side of the title bar when the toolbar is hidden. */
   titleExtra?: React.ReactNode;
+  /** In selection mode, a click without dragging picks a point (PDF points, top-left origin). */
+  onPickPoint?: (page: number, x: number, y: number) => void;
+  /** Instruction shown while selecting. */
+  selectHint?: React.ReactNode;
+  /** Text lines that can be clicked to edit them (drawn under the highlights, visible on hover). */
+  textTargets?: { id: string; page: number; rect: number[] }[];
+  onTextTargetClick?: (id: string) => void;
+  /** Extra content positioned on the page, e.g. an inline editor. */
+  renderOverlay?: (ctx: OverlayContext) => React.ReactNode;
+}
+
+export interface OverlayContext {
+  page: number;
+  scale: number;
+  toViewport: (rect: number[]) => { left: number; top: number; width: number; height: number } | null;
 }
 
 export function PdfViewer({
@@ -97,6 +112,11 @@ export function PdfViewer({
   onSelectingChange,
   onViewInfo,
   titleExtra,
+  onPickPoint,
+  selectHint,
+  textTargets,
+  onTextTargetClick,
+  renderOverlay,
 }: PdfViewerProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -329,7 +349,7 @@ export function PdfViewer({
       {notice && !selectionActive && <div className="border-b bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">{notice}</div>}
       {selectionActive && (
         <div className="flex items-center justify-between gap-2 border-b bg-primary/10 px-3 py-1.5 text-xs text-primary">
-          <span>Drag a box over the text you want to replace (touch: drag with one finger).</span>
+          <span>{selectHint ?? "Drag a box over the text you want to replace (touch: drag with one finger)."}</span>
           <button type="button" className="font-medium underline" onClick={() => setSelecting(false)}>Cancel</button>
         </div>
       )}
@@ -372,9 +392,27 @@ export function PdfViewer({
                   if (Math.abs(bx - ax) > 2 && Math.abs(by - ay) > 2) {
                     onSelectArea?.(page, [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)]);
                     setSelecting(false);
+                  } else if (onPickPoint) {
+                    const [px, py] = toPdf(drag.x0, drag.y0);
+                    onPickPoint(page, px, py);
+                    setSelecting(false);
                   }
                 }}
               >
+                {!selectionActive && textTargets?.filter((t) => t.page === page).map((t) => {
+                  const pos = toViewport(t.rect);
+                  if (!pos) return null;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      aria-label="Edit this text"
+                      onClick={(e) => { e.stopPropagation(); onTextTargetClick?.(t.id); }}
+                      className="absolute cursor-text rounded-[2px] outline-1 -outline-offset-1 outline-primary/0 transition-colors hover:bg-primary/8 hover:outline hover:outline-primary/50"
+                      style={{ left: pos.left - 1, top: pos.top - 1, width: pos.width + 2, height: pos.height + 2 }}
+                    />
+                  );
+                })}
                 {pageHighlights.map((h) => {
                   const pos = toViewport(h.rect);
                   if (!pos) return null;
@@ -398,6 +436,7 @@ export function PdfViewer({
                     />
                   );
                 })}
+                {renderOverlay?.({ page, scale: viewport.scale, toViewport })}
                 {drag && (
                   <div
                     className="absolute border-2 border-primary bg-primary/10"

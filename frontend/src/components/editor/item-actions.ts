@@ -1,5 +1,5 @@
 import { api } from "@/lib/api";
-import type { Change, JobItem } from "@/lib/types";
+import type { Change, JobItem, StampColor, StyleOverride, TotalsProposal } from "@/lib/types";
 
 /** API helpers for editing a single job item (single editor and bulk review share them). */
 export function itemApi(jobId: string, itemId: string) {
@@ -15,8 +15,23 @@ export function itemApi(jobId: string, itemId: string) {
       api.post<{ text: string; has_text: boolean; rows: number; columns: number }>(`${base}/region-text`, { page, rect }),
     findReplace: (body: { find: string; replace: string; case_sensitive: boolean; whole_word: boolean }) =>
       api.post<JobItem>(`${base}/changes/find-replace`, body),
-    update: (changeId: string, patch: Partial<Pick<Change, "status" | "new_text" | "align" | "mode" | "dx" | "dy">> & { font_size?: number | null }) =>
-      api.patch<JobItem>(`${base}/changes/${changeId}`, patch),
+    update: (
+      changeId: string,
+      patch: Partial<Pick<Change, "status" | "new_text" | "align" | "mode" | "dx" | "dy" | "rect" | "stamp_color">> & {
+        font_size?: number | null;
+        style_override?: StyleOverride;
+      },
+    ) => api.patch<JobItem>(`${base}/changes/${changeId}`, patch),
+    insertText: (body: { page: number; x: number; y: number; text: string; font: string; size: number; color: number; bold: boolean; italic: boolean }) =>
+      api.post<JobItem>(`${base}/changes/insert-text`, body),
+    whiteout: (page: number, rect: number[]) => api.post<JobItem>(`${base}/changes/whiteout`, { page, rect }),
+    stamp: (page: number, rect: number[], text: string, color: StampColor) =>
+      api.post<JobItem>(`${base}/changes/stamp`, { page, rect, text, color }),
+    image: (page: number, rect: number[], dataUrl: string, opts: { cover?: boolean; label?: string } = {}) =>
+      api.post<JobItem>(`${base}/changes/image`, { page, rect, data_url: dataUrl, cover: !!opts.cover, label: opts.label ?? "Image" }),
+    replace: (changes: Change[]) => api.put<JobItem>(`${base}/changes`, { changes }),
+    totals: () => api.get<TotalsProposal[]>(`${base}/totals`),
+    applyTotals: () => api.post<JobItem>(`${base}/changes/totals`),
     remove: (changeId: string) => api.delete<JobItem>(`${base}/changes/${changeId}`),
     decide: (status: "approved" | "rejected" | "pending", opts: { change_ids?: string[]; only_unflagged?: boolean } = {}) =>
       api.post<JobItem>(`${base}/changes/decide`, { status, ...opts }),
@@ -24,7 +39,7 @@ export function itemApi(jobId: string, itemId: string) {
 }
 
 export function changesKey(changes: Change[]): string {
-  const raw = JSON.stringify(changes.map((c) => [c.id, c.status, c.new_text, c.align, c.mode, c.dx, c.dy, c.font_size]));
+  const raw = JSON.stringify(changes.map((c) => [c.id, c.status, c.new_text, c.align, c.mode, c.dx, c.dy, c.font_size, c.style_override, c.rect, c.stamp_color]));
   let h = 0;
   for (let i = 0; i < raw.length; i++) h = (Math.imul(31, h) + raw.charCodeAt(i)) | 0;
   return `${changes.length}-${(h >>> 0).toString(36)}`;

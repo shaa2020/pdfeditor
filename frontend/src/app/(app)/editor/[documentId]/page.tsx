@@ -3,18 +3,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
-import { ArrowLeft, CheckCircle2, Columns2, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, Maximize2, Minimize2, MoveHorizontal, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type } from "lucide-react";
+import { ArrowLeft, Calculator, CheckCircle2, ChevronDown, Columns2, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, ImagePlus, Keyboard, Maximize2, Minimize2, MoveHorizontal, PenLine, Redo2, Square, Stamp, Undo2, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type, X } from "lucide-react";
 import { api, download, fileUrl } from "@/lib/api";
 import { isStaleAnalysis } from "@/lib/format";
 import { driveOcr } from "@/lib/ocr";
-import type { Change, ChangeResult, DetectedField, DocumentDetail, JobDetail, JobItem, TextLine } from "@/lib/types";
+import type { Change, ChangeResult, DetectedField, DocumentDetail, JobDetail, JobItem, StampColor, StyleOverride, TextLine, TotalsProposal } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/auth-provider";
 import { ErrorBox, Notice, StatusBadge, ValidationList } from "@/components/common";
-import { ChangeDetail, ChangeList, DecisionBar } from "@/components/editor/change-panels";
+import { ChangeDetail, ChangeList, DecisionBar, changeTitle } from "@/components/editor/change-panels";
+import { InlineEditor, ShortcutsDialog, SignatureDialog, StyleControls, downscaleImage, intToHex } from "@/components/editor/page-tools";
 import { changeTone, changesKey, itemApi } from "@/components/editor/item-actions";
 import { PdfViewer, type Highlight, type ZoomState } from "@/components/pdf/pdf-viewer";
 import { Badge } from "@/components/ui/badge";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
@@ -27,6 +29,26 @@ type Selection =
   | { kind: "field"; field: DetectedField }
   | { kind: "area"; page: number; rect: number[]; text: string; columns?: number; loading?: boolean }
   | null;
+
+/** Page tools: drag to select text, click to add text, drag to white-out or place an image/stamp. */
+type Tool = "area" | "text" | "whiteout" | "stamp" | "image";
+type PendingGraphic =
+  | { kind: "stamp"; text: string; color: StampColor }
+  | { kind: "image"; dataUrl: string; aspect: number; label: string; cover: boolean };
+/** Text being edited directly on the page. */
+type Inline = { page: number; rect: number[]; text: string; multiline?: boolean } & (
+  | { mode: "field"; field: DetectedField }
+  | { mode: "line"; line: TextLine }
+  | { mode: "change"; change: Change }
+  | { mode: "insert"; x: number; y: number }
+);
+
+const STAMPS: { text: string; color: StampColor }[] = [
+  { text: "PAID", color: "green" }, { text: "APPROVED", color: "green" }, { text: "RECEIVED", color: "blue" },
+  { text: "COPY", color: "black" }, { text: "VOID", color: "red" }, { text: "OVERDUE", color: "red" },
+];
+const FINANCIAL = new Set(["subtotal", "vat_amount", "total", "vat_percentage", "line_item_amount", "line_item_unit_price", "line_item_quantity"]);
+const isTextChange = (c: Change) => !c.kind || c.kind === "text";
 
 export default function SingleEditorPage() {
   const { documentId } = useParams<{ documentId: string }>();
@@ -43,23 +65,27 @@ export default function SingleEditorPage() {
   const [tab, setTab] = useState("edit");
   // Below the lg breakpoint the panels are stacked: bring the editor panel into
   // view when a field, line or area is picked, so it's obvious what to do next.
+  const [inline, setInline] = useState<Inline | null>(null);
   useEffect(() => {
     if (selection) setTab("edit");
-    if (!selection || window.matchMedia("(min-width: 1024px)").matches) return;
+    if (!selection || inline || window.matchMedia("(min-width: 1024px)").matches) return;
     detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selection]);
   const [split, setSplit] = useState(true); // desktop: original and preview side by side
   const [single, setSingle] = useState<"original" | "preview">("original"); // phones, or one large page
   const [focus, setFocus] = useState(false);
   const [zoom, setZoom] = useState<ZoomState>({ mode: "fit-width", scale: 1 });
-  const [selecting, setSelecting] = useState(false);
+  const [tool, setTool] = useState<Tool | null>(null);
+  const [placing, setPlacing] = useState<PendingGraphic | null>(null);
+  const [insertStyle, setInsertStyle] = useState<StyleOverride>({ font: "Helvetica", size: 10, color: 0 });
   const [viewInfo, setViewInfo] = useState({ numPages: 0, scale: 1 });
-  useEffect(() => {
-    if (!focus) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !document.fullscreenElement && setFocus(false);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [focus]);
+  const [signatureOpen, setSignatureOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [proposals, setProposals] = useState<TotalsProposal[]>([]);
+  const [totalsDismissed, setTotalsDismissed] = useState("");
+  const imageInput = useRef<HTMLInputElement>(null);
+  const imageCover = useRef(false);
   const [page, setPage] = useState(0);
   const [results, setResults] = useState<ChangeResult[]>([]);
   const [saving, setSaving] = useState(false);
@@ -71,6 +97,14 @@ export default function SingleEditorPage() {
   const changes = useMemo(() => item?.changes ?? [], [item]);
   const key = useMemo(() => changesKey(changes), [changes]);
   const completed = job?.status === "completed";
+  // ---- undo / redo: every change to the change list is recorded; undo restores the previous list
+  const changesRef = useRef<Change[]>([]);
+  useEffect(() => {
+    changesRef.current = changes;
+  }, [changes]);
+  const history = useRef<{ undo: Change[][]; redo: Change[][] }>({ undo: [], redo: [] });
+  const [historyLen, setHistoryLen] = useState({ undo: 0, redo: 0 });
+  const syncHistory = () => setHistoryLen({ undo: history.current.undo.length, redo: history.current.redo.length });
 
   // start or resume an editing job for this document
   useEffect(() => {
@@ -83,6 +117,8 @@ export default function SingleEditorPage() {
         if (!can("editor")) return;
         const j = await api.post<JobDetail>("/jobs", { kind: "single", document_ids: [documentId] });
         if (cancelled) return;
+        history.current = { undo: [], redo: [] };
+        setHistoryLen({ undo: 0, redo: 0 });
         setJob(j);
         const it = j.items[0];
         const [f, t] = await Promise.all([
@@ -118,7 +154,49 @@ export default function SingleEditorPage() {
     };
   }, [ia, key, changes.length, completed]);
 
-  const updateItem = useCallback((it: JobItem) => setJob((j) => (j ? { ...j, items: [it] } : j)), []);
+  const updateItem = useCallback((it: JobItem, opts?: { fromHistory?: boolean }) => {
+    if (!opts?.fromHistory && JSON.stringify(changesRef.current) !== JSON.stringify(it.changes)) {
+      history.current.undo.push(changesRef.current);
+      if (history.current.undo.length > 100) history.current.undo.shift();
+      history.current.redo = [];
+    }
+    changesRef.current = it.changes;
+    setJob((j) => (j ? { ...j, items: [it] } : j));
+    setHistoryLen({ undo: history.current.undo.length, redo: history.current.redo.length });
+  }, []);
+  const travel = async (from: "undo" | "redo") => {
+    const h = history.current;
+    const target = h[from].pop();
+    if (!target || !ia || completed) return;
+    const current = changesRef.current;
+    try {
+      const it = await ia.replace(target);
+      (from === "undo" ? h.redo : h.undo).push(current);
+      updateItem(it, { fromHistory: true });
+      setSelection((sel) => (sel?.kind === "change" && !it.changes.some((c) => c.id === sel.id) ? null : sel));
+      setInline(null);
+      toast(from === "undo" ? "Undone" : "Redone", { duration: 1200 });
+    } catch (e) {
+      h[from].push(target);
+      toast.error(e instanceof Error ? e.message : "Could not undo");
+    }
+    syncHistory();
+  };
+  const undo = () => travel("undo");
+  const redo = () => travel("redo");
+
+  const financialKey = changes.filter((c) => c.field_type && FINANCIAL.has(c.field_type) && c.status !== "rejected").map((c) => `${c.id}:${c.new_text}:${c.auto ?? ""}`).join("|");
+  useEffect(() => {
+    if (!ia || !financialKey || completed) {
+      setProposals([]);
+      return;
+    }
+    let cancelled = false;
+    ia.totals().then((p) => !cancelled && setProposals(p)).catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [ia, financialKey, completed]);
 
   const runOcr = useCallback(async (start: boolean) => {
     setOcr({ done: 0, total: 0 });
@@ -180,7 +258,7 @@ export default function SingleEditorPage() {
       page: c.page,
       rect: c.rect,
       tone: changeTone(c),
-      label: `${c.original_text} → ${c.new_text}`,
+      label: isTextChange(c) ? `${c.original_text} → ${c.new_text}` : changeTitle(c),
       active: activeChange?.id === c.id,
     }));
     const changed = new Set(changes.map((c) => `${c.page}:${c.rect.join(",")}`));
@@ -202,13 +280,197 @@ export default function SingleEditorPage() {
     [results, changes, activeChange],
   );
 
+  const editChangeInline = (c: Change) => {
+    if (completed || !isTextChange(c)) return;
+    setInline({ mode: "change", change: c, page: c.page, rect: c.rect, text: c.new_text, multiline: c.new_text.includes("\n") || c.original_text.includes("\n") });
+  };
   const onHighlight = (hid: string) => {
-    if (hid.startsWith("c:")) setSelection({ kind: "change", id: hid.slice(2) });
-    else if (hid.startsWith("f:")) {
+    if (hid.startsWith("c:")) {
+      const c = changes.find((x) => x.id === hid.slice(2));
+      setSelection({ kind: "change", id: hid.slice(2) });
+      if (c) editChangeInline(c);
+      else setInline(null);
+    } else if (hid.startsWith("f:")) {
       const f = fields.find((x) => x.id === hid.slice(2));
-      if (f) setSelection({ kind: "field", field: f });
+      if (!f) return;
+      setSelection({ kind: "field", field: f });
+      if (!completed) setInline({ mode: "field", field: f, page: f.page, rect: f.rect, text: f.value });
     }
   };
+  const onTextTarget = (tid: string) => {
+    const l = lines.find((x) => `l:${x.index}` === tid);
+    if (!l || completed) return;
+    const rect = [l.bbox[0] - 0.5, l.bbox[1] - 0.5, l.bbox[2] + 0.5, l.bbox[3] + 0.5];
+    setSelection({ kind: "area", page: l.page, rect, text: l.text });
+    setInline({ mode: "line", line: l, page: l.page, rect, text: l.text });
+  };
+
+  const submitInline = async (text: string, del = false) => {
+    const cur = inline;
+    if (!cur || !ia) return;
+    const value = del ? "" : text;
+    let it: JobItem | undefined;
+    if (cur.mode === "field") {
+      const existing = changes.find((c) => c.field_id === cur.field.id);
+      if (value === (existing?.new_text ?? cur.field.value)) return setInline(null);
+      it = await run(() => ia.addField(cur.field.id, value));
+      const created = it?.changes.find((c) => c.field_id === cur.field.id);
+      if (created) setSelection({ kind: "change", id: created.id });
+    } else if (cur.mode === "line") {
+      if (value === cur.text) return setInline(null);
+      const before = new Set(changes.map((c) => c.id));
+      it = await run(() => ia.addRegion(cur.page, cur.rect, value));
+      const created = it?.changes.find((c) => !before.has(c.id));
+      if (created) setSelection({ kind: "change", id: created.id });
+    } else if (cur.mode === "change") {
+      if (value === cur.change.new_text) return setInline(null);
+      it = await run(() => ia.update(cur.change.id, { new_text: value }));
+    } else {
+      if (!value.trim()) return setInline(null);
+      const before = new Set(changes.map((c) => c.id));
+      it = await run(() => ia.insertText({ page: cur.page, x: cur.x, y: cur.y, text: value, font: insertStyle.font ?? "Helvetica", size: insertStyle.size ?? 10, color: insertStyle.color ?? 0, bold: !!insertStyle.bold, italic: !!insertStyle.italic }));
+      const created = it?.changes.find((c) => !before.has(c.id));
+      if (created) setSelection({ kind: "change", id: created.id });
+    }
+    if (it) setInline(null);
+  };
+
+  // ---- page tools
+  const startTool = (t: Tool) => {
+    if (completed) return;
+    setInline(null);
+    if (!split && single === "preview") setSingle("original");
+    setTool((cur) => (cur === t && t !== "image" && t !== "stamp" ? null : t));
+  };
+  const placeGraphic = async (p: number, rect: number[]) => {
+    if (!ia) return;
+    if (tool === "whiteout") await run(() => ia.whiteout(p, rect), "White-out added. Review it before saving");
+    else if (tool === "stamp" && placing?.kind === "stamp") await run(() => ia.stamp(p, rect, placing.text, placing.color), "Stamp added. Review it before saving");
+    else if (tool === "image" && placing?.kind === "image") await run(() => ia.image(p, rect, placing.dataUrl, { cover: placing.cover, label: placing.label }), `${placing.label} added. Review it before saving`);
+    setPlacing(null);
+  };
+  const onArea = (p: number, rect: number[]) => {
+    if (tool === "area" || tool === null) onSelectArea(p, rect);
+    else if (tool === "text") setInline({ mode: "insert", page: p, x: rect[0], y: rect[3], rect: [rect[0], rect[1], Math.max(rect[2], rect[0] + 120), rect[3]], text: "" });
+    else placeGraphic(p, rect);
+    setTool(null);
+  };
+  const onPoint = (p: number, x: number, y: number) => {
+    const size = insertStyle.size ?? 10;
+    if (tool === "text") setInline({ mode: "insert", page: p, x, y: y + size * 0.35, rect: [x, y - size * 0.65, x + 140, y + size * 0.45], text: "" });
+    else if (tool === "stamp") placeGraphic(p, [x - 70, y - 25, x + 70, y + 25]);
+    else if (tool === "image" && placing?.kind === "image") {
+      const w = 150, h = w / placing.aspect;
+      placeGraphic(p, [x - w / 2, y - h / 2, x + w / 2, y + h / 2]);
+    }
+    setTool(null);
+  };
+  const toolHint: Record<Tool, string> = {
+    area: "Drag a box over the text you want to replace.",
+    text: "Click where the new text should start.",
+    whiteout: "Drag a box over what you want to hide. Text under it is removed.",
+    stamp: `Click or drag where the “${placing?.kind === "stamp" ? placing.text : ""}” stamp should go.`,
+    image: `Drag a box (or click) where the ${placing?.kind === "image" ? placing.label.toLowerCase() : "image"} should go. It keeps its proportions.`,
+  };
+  const pickImage = (cover: boolean) => {
+    imageCover.current = cover;
+    imageInput.current?.click();
+  };
+  const onImageFile = async (file: File | undefined) => {
+    if (!file) return;
+    if (!/^image\/(png|jpeg)$/.test(file.type)) return toast.error("Choose a PNG or JPEG image.");
+    try {
+      const img = await downscaleImage(file);
+      setPlacing({ kind: "image", dataUrl: img.dataUrl, aspect: img.width / img.height, label: imageCover.current ? "Logo" : "Image", cover: imageCover.current });
+      startTool("image");
+    } catch {
+      toast.error("This image could not be read.");
+    }
+  };
+  const onSignature = (dataUrl: string) => {
+    setSignatureOpen(false);
+    const img = new Image();
+    img.onload = () => {
+      setPlacing({ kind: "image", dataUrl, aspect: img.width / img.height, label: "Signature", cover: false });
+      startTool("image");
+    };
+    img.src = dataUrl;
+  };
+
+  // ---- keyboard shortcuts
+  const ordered = useMemo(() => [...changes].sort((a, b) => a.page - b.page || a.rect[1] - b.rect[1] || a.rect[0] - b.rect[0]), [changes]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+      const mod = e.ctrlKey || e.metaKey;
+      const dialogOpen = !!document.querySelector('[role="dialog"], [role="menu"]');
+      if (mod && !typing && !dialogOpen && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (mod && !typing && !dialogOpen && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if (typing || mod || e.altKey || dialogOpen) return;
+      const active = selection?.kind === "change" ? changes.find((c) => c.id === selection.id) : undefined;
+      const go = (step: number) => {
+        if (!ordered.length) return;
+        const i = active ? ordered.findIndex((c) => c.id === active.id) : -1;
+        const next = ordered[(i + step + ordered.length) % ordered.length];
+        setInline(null);
+        setSelection({ kind: "change", id: next.id });
+        setPage(next.page);
+      };
+      switch (e.key) {
+        case "Escape":
+          if (inline) setInline(null);
+          else if (tool) setTool(null);
+          else if (selection) setSelection(null);
+          else if (focus && !document.fullscreenElement) setFocus(false);
+          else return;
+          break;
+        case "j": case "ArrowDown":
+          if (e.key === "ArrowDown" && !active) return;
+          go(1);
+          break;
+        case "k": case "ArrowUp":
+          if (e.key === "ArrowUp" && !active) return;
+          go(-1);
+          break;
+        case "a":
+          if (!active || completed) return;
+          run(() => ia!.update(active.id, { status: "approved" }));
+          break;
+        case "r":
+          if (!active || completed) return;
+          run(() => ia!.update(active.id, { status: "rejected" }));
+          break;
+        case "e": case "Enter":
+          if (!active) return;
+          editChangeInline(active);
+          break;
+        case "Delete": case "Backspace":
+          if (!active || completed) return;
+          run(() => ia!.remove(active.id));
+          setSelection(null);
+          break;
+        case "t": startTool("text"); break;
+        case "s": startTool("area"); break;
+        case "w": startTool("whiteout"); break;
+        case "?": setShortcutsOpen(true); break;
+        default:
+          return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   const onSelectArea = (p: number, rect: number[]) => {
     // Quick preview from the text index, then the exact text the server will edit:
@@ -235,11 +497,17 @@ export default function SingleEditorPage() {
   const flagged = changes.filter((c) => c.status === "pending" && c.needs_review).length;
   const savedSrc = completed && item?.result_version_id ? fileUrl(doc.id, { versionId: item.result_version_id }) : null;
   const rightSrc = savedSrc ?? (total ? previewSrc : originalSrc);
+  const textTargets = lines.filter((l) => l.text.trim()).map((l) => ({ id: `l:${l.index}`, page: l.page, rect: l.bbox }));
   const paneHeight = focus ? "lg:h-[calc(100dvh-160px)]" : "lg:h-[calc(100dvh-258px)]";
   const zoomBy = (f: number) => setZoom({ mode: "custom", scale: Math.max(0.25, Math.min(5, viewInfo.scale * f)) });
   const canSelect = !completed && (split || single === "original");
+  const toolBtn = (t: Tool, Icon: typeof Crop, label: string, title: string, key: string) => (
+    <Button variant={tool === t ? "default" : "ghost"} size="sm" className="h-7 gap-1.5 px-2" onClick={() => startTool(t)} title={`${title} (${key})`} aria-pressed={tool === t}>
+      <Icon /> <span className="hidden 2xl:inline">{label}</span>
+    </Button>
+  );
   const toolbar = (
-    <div className="flex items-center gap-1 rounded-xl border bg-card px-2 py-1">
+    <div className="flex flex-wrap items-center gap-1 rounded-xl border bg-card px-2 py-1">
       <Button variant="ghost" size="icon-sm" onClick={() => setPage(Math.max(0, page - 1))} disabled={page <= 0} aria-label="Previous page"><ChevronLeft /></Button>
       <span className="min-w-14 text-center text-xs tabular-nums text-muted-foreground">{viewInfo.numPages ? `${page + 1} / ${viewInfo.numPages}` : "–"}</span>
       <Button variant="ghost" size="icon-sm" onClick={() => setPage(Math.min(viewInfo.numPages - 1, page + 1))} disabled={page >= viewInfo.numPages - 1} aria-label="Next page"><ChevronRight /></Button>
@@ -250,13 +518,43 @@ export default function SingleEditorPage() {
       <Button variant={zoom.mode === "fit-width" ? "secondary" : "ghost"} size="icon-sm" onClick={() => setZoom({ mode: "fit-width", scale: 1 })} aria-label="Fit to width" title="Fit to width"><MoveHorizontal /></Button>
       <Button variant={zoom.mode === "fit-page" ? "secondary" : "ghost"} size="icon-sm" className="max-sm:hidden" onClick={() => setZoom({ mode: "fit-page", scale: 1 })} aria-label="Fit to page" title="Fit whole page"><Expand /></Button>
       <div className="flex-1" />
-      {canSelect && (
-        <Button variant={selecting ? "default" : "outline"} size="sm" className="h-7" onClick={() => setSelecting((v) => !v)} title="Drag a box over any text on the original page to replace it">
-          <Crop /> {selecting ? "Drag on the original…" : "Select area"}
-        </Button>
+      {!completed && (
+        <>
+          <Button variant="ghost" size="icon-sm" onClick={undo} disabled={!historyLen.undo || busy} aria-label="Undo" title="Undo (Ctrl+Z)"><Undo2 /></Button>
+          <Button variant="ghost" size="icon-sm" onClick={redo} disabled={!historyLen.redo || busy} aria-label="Redo" title="Redo (Ctrl+Shift+Z)"><Redo2 /></Button>
+        </>
       )}
+      {canSelect && (
+        <>
+          <div className="mx-1 h-5 w-px bg-border" />
+          {toolBtn("area", Crop, "Select area", "Drag over text to replace it", "S")}
+          {toolBtn("text", Type, "Add text", "Click anywhere to add new text", "T")}
+          {toolBtn("whiteout", Square, "White-out", "Hide part of the page", "W")}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant={tool === "image" || tool === "stamp" ? "default" : "ghost"} size="sm" className="h-7 gap-1 px-2" title="Insert an image, signature or stamp">
+                <ImagePlus /> <span className="hidden 2xl:inline">Insert</span> <ChevronDown className="!size-3 opacity-60" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuItem onSelect={() => pickImage(false)}><ImagePlus /> Image…</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => pickImage(true)}><Replace /> Replace logo…</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setSignatureOpen(true)}><PenLine /> Signature…</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>Stamps</DropdownMenuLabel>
+              {STAMPS.map((st) => (
+                <DropdownMenuItem key={st.text} onSelect={() => { setPlacing({ kind: "stamp", ...st }); startTool("stamp"); }}>
+                  <Stamp className={cn(st.color === "green" && "text-success", st.color === "red" && "text-destructive", st.color === "blue" && "text-primary")} /> {st.text}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </>
+      )}
+      <Button variant="ghost" size="icon-sm" className="max-md:hidden" onClick={() => setShortcutsOpen(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><Keyboard /></Button>
     </div>
   );
+  const insertColor = intToHex(insertStyle.color);
   const showOriginal = split ? (single === "original" ? "" : "max-lg:hidden") : single === "original" ? "" : "hidden";
   const showPreview = split ? (single === "preview" ? "" : "max-lg:hidden") : single === "preview" ? "" : "hidden";
   const openChanges = () => setTab("changes");
@@ -266,20 +564,43 @@ export default function SingleEditorPage() {
       className={cn(paneHeight, showOriginal)}
       hideToolbar
       src={originalSrc}
-      selecting={selecting}
-      onSelectingChange={setSelecting}
+      selecting={tool !== null}
+      onSelectingChange={(on) => !on && setTool(null)}
+      selectHint={tool ? toolHint[tool] : undefined}
+      onPickPoint={tool === "text" || tool === "stamp" || tool === "image" ? onPoint : undefined}
+      textTargets={completed ? undefined : textTargets}
+      onTextTargetClick={onTextTarget}
+      renderOverlay={(ctx) =>
+        inline && ctx.page === inline.page ? (
+          <InlineEditor
+            ctx={ctx}
+            rect={inline.rect}
+            initial={inline.text}
+            multiline={inline.multiline}
+            busy={busy}
+            placeholder={inline.mode === "insert" ? "Type the new text" : undefined}
+            submitLabel={inline.mode === "insert" ? "Add" : "Save"}
+            fontColor={inline.mode === "insert" ? insertColor : undefined}
+            onSubmit={(t) => submitInline(t)}
+            onCancel={() => setInline(null)}
+            onDelete={inline.mode === "insert" ? undefined : () => submitInline("", true)}
+            onMore={inline.mode === "insert" ? undefined : () => { setInline(null); setTab("edit"); detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}
+            toolbar={inline.mode === "insert" ? <StyleControls compact value={insertStyle} onChange={(p) => setInsertStyle((s) => ({ ...s, ...p }))} /> : undefined}
+          />
+        ) : null
+      }
       onViewInfo={setViewInfo}
       title={<span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-muted-foreground/50" /> Original</span>}
       highlights={originalHighlights}
       onHighlightClick={onHighlight}
       selectable={!completed}
-      onSelectArea={onSelectArea}
+      onSelectArea={onArea}
       page={page}
       onPageChange={setPage}
       zoom={zoom}
       onZoomChange={setZoom}
       minHeight={520}
-      titleExtra={!completed && !total ? <span className="hidden truncate text-xs text-muted-foreground xl:inline">Click a highlighted value to edit it</span> : undefined}
+      titleExtra={!completed && !total ? <span className="hidden truncate text-xs text-muted-foreground xl:inline">Click any text to edit it</span> : undefined}
     />
   );
   const previewPane = (
@@ -389,10 +710,28 @@ export default function SingleEditorPage() {
         </Card>
       )}
 
+      <input ref={imageInput} type="file" accept="image/png,image/jpeg" className="hidden" onChange={(e) => { onImageFile(e.target.files?.[0]); e.target.value = ""; }} />
+      <SignatureDialog open={signatureOpen} onOpenChange={setSignatureOpen} onDone={onSignature} />
+      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_380px]">
         {/* pages */}
         <div className="min-w-0 space-y-2">
           {toolbar}
+          {proposals.length > 0 && totalsDismissed !== financialKey && (
+            <div className="flex flex-col gap-2 rounded-xl border border-highlight/60 bg-highlight/10 px-3 py-2 text-sm sm:flex-row sm:items-center">
+              <Calculator className="h-4 w-4 shrink-0 text-highlight-foreground max-sm:hidden" />
+              <div className="min-w-0 flex-1">
+                <span className="font-medium">The totals no longer add up. </span>
+                <span className="text-muted-foreground">
+                  {proposals.map((p, i) => <span key={p.field_id}>{i ? ", " : ""}{p.label} <span className="line-through">{p.old}</span> → <b className="text-foreground">{p.new}</b></span>)}
+                </span>
+              </div>
+              <div className="flex shrink-0 gap-1">
+                <Button size="sm" loading={busy} onClick={async () => { const it = await run(() => ia!.applyTotals()); if (it) { toast.success(`${proposals.length} updated total(s) added for review`); setTab("changes"); } }}><Calculator /> Update totals</Button>
+                <Button size="icon-sm" variant="ghost" className="h-8 w-8" aria-label="Dismiss" onClick={() => setTotalsDismissed(financialKey)}><X /></Button>
+              </div>
+            </div>
+          )}
           <div className={cn("grid gap-3", split && "lg:grid-cols-2")}>
             {originalPane}
             {previewPane}
