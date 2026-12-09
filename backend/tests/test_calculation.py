@@ -189,3 +189,63 @@ def test_explains_edits_that_are_not_on_a_recognised_figure(client):
     assert r.status_code == 200, r.text
     notes = client.get(f"{base}/calculation").json()["notes"]
     assert len(notes) == 1 and "no line items were recognised" in notes[0] and "€ 2,65" in notes[0]
+
+
+def test_pieces_and_kg_columns_with_vat_base():
+    from app.services.samples import make_pieces_and_kg_invoice
+    from app.services.totals import propose_totals
+
+    found = _detect(make_pieces_and_kg_invoice())
+    rows = {}
+    for f in found:
+        if f.group:
+            rows.setdefault(f.group, {})[f.field_type] = f.value
+    assert len(rows) == 4
+    # the kg column, not the pieces column, is the quantity (kg x price = amount)
+    assert rows["line_1"]["line_item_quantity"] == "27,08"
+    assert rows["line_1"]["line_item_unit_price"] == "€23,50 /kg"
+    assert rows["line_2"]["line_item_amount"] == "€-636,38"
+    assert rows["line_4"]["line_item_description"] == "300 Lamsrack"
+    single = {f.field_type: f.value for f in found if not f.group}
+    assert single["subtotal"] == "€881,30"  # the unlabelled sum row
+    assert single["vat_base"] == "€881,30" and single["vat_amount"] == "€79,32"
+    assert single["vat_percentage"] == "9,0%" and single["total"] == "€960,62"
+
+    fields = [dict(f.to_dict(), id=str(i)) for i, f in enumerate(found)]
+    price = next(f for f in fields if f["group"] == "line_3" and f["field_type"] == "line_item_unit_price")
+    notes = []
+    new = {p.field_type: p.new for p in propose_totals(
+        fields, [{"field_id": price["id"], "new_text": "€25,00 /kg", "status": "pending"}], notes=notes)}
+    assert notes == []
+    assert new == {"line_item_amount": "€626,75", "subtotal": "€918,90", "vat_base": "€918,90",
+                   "vat_amount": "€82,70", "total": "€1001,60"}
+
+
+def test_bare_number_keeps_the_figures_format():
+    from app.services.calculation import in_original_format
+    assert in_original_format("line_item_unit_price", "€23,50 /kg", "25") == "€25,00 /kg"
+    assert in_original_format("line_item_amount", "€-636,38", "-700") == "€-700,00"
+    assert in_original_format("total", "€960,62", "€ 1.000,00") == "€ 1.000,00"  # typed with format: kept
+    assert in_original_format("invoice_number", "253688", "25") == "25"
+    assert format_like("€-636,38", Decimal("-700.5")) == "€-700,50"
+
+
+def test_weight_total_follows_the_line_weights():
+    from app.services.samples import make_pieces_and_kg_invoice
+    from app.services.totals import propose_totals
+
+    fields = [dict(f.to_dict(), id=str(i)) for i, f in enumerate(_detect(make_pieces_and_kg_invoice()))]
+    assert next(f["value"] for f in fields if f["field_type"] == "quantity_total") == "52,1500"
+    kg = next(f for f in fields if f["group"] == "line_4" and f["field_type"] == "line_item_quantity")
+    edit = [{"field_id": kg["id"], "new_text": "10,00", "status": "pending"}]
+    notes = []
+    new = {p.field_type: p.new for p in propose_totals(fields, edit, notes=notes)}
+    # this invoice's weight total isn't the sum of its lines (a credited line), so it is left alone, with a note
+    assert "quantity_total" not in new and "52,1500 is not the sum" in notes[0]
+    assert new["line_item_amount"] == "€297,50" and new["total"] == "€966,45"
+    for f in fields:
+        if f["field_type"] == "quantity_total":
+            f["value"] = "34,8900"  # a total that does add up follows the weights
+    new = {p.field_type: p.new for p in propose_totals(fields, edit)}
+    assert new["quantity_total"] == "35,0700"
+

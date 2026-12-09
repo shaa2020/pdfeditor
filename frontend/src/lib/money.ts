@@ -43,6 +43,7 @@ export function formatLike(original: string, value: number, hint?: string | null
   const m = original.match(/\d[\d.,\s ]*\d|\d/);
   if (!m || m.index === undefined) return value.toFixed(2);
   const num = m[0];
+  const signInside = /\S\s*[-−]\s*$/.test(original.slice(0, m.index)); // "€-636,38": the minus goes after the €
   let prefix = original.slice(0, m.index).replace(/[-−]/g, "");
   const suffix = original.slice(m.index + num.length);
   const compact = num.replace(/[\s ]/g, "");
@@ -67,7 +68,7 @@ export function formatLike(original: string, value: number, hint?: string | null
   if (thousands) intPart = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, thousands);
   const body = intPart + (decimals ? (dec ?? ".") + frac : "");
   prefix = prefix || "";
-  return prefix.trim() ? `${sign}${prefix}${body}${suffix}` : `${prefix}${sign}${body}${suffix}`;
+  return prefix.trim() && !signInside ? `${sign}${prefix}${body}${suffix}` : `${prefix}${sign}${body}${suffix}`;
 }
 
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;

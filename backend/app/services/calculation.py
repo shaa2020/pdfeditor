@@ -18,16 +18,18 @@ from __future__ import annotations
 import csv
 import difflib
 import io
+import re
 from typing import Any
 
 from app.services.totals import format_like, money_hint, propose_totals
-from app.services.validation import parse_amount, parse_percentage
+from app.services.validation import decimal_separator, parse_amount, parse_percentage
 
-FINANCIAL = ("line_item_quantity", "line_item_unit_price", "line_item_amount", "subtotal", "vat_percentage",
-             "vat_amount", "total")
+FINANCIAL = ("line_item_quantity", "line_item_unit_price", "line_item_amount", "quantity_total", "subtotal",
+             "vat_percentage", "vat_base", "vat_amount", "total")
 ORDER = {t: i for i, t in enumerate(FINANCIAL)}
 NAMES = {"line_item_quantity": "quantity", "line_item_unit_price": "unit price", "line_item_amount": "amount",
-         "subtotal": "Subtotal", "vat_percentage": "VAT rate", "vat_amount": "VAT", "total": "Total"}
+         "subtotal": "Subtotal", "vat_percentage": "VAT rate", "vat_amount": "VAT", "total": "Total",
+         "vat_base": "VAT charged on", "quantity_total": "Total quantity"}
 UNIT_WORDS = {"kg": "kg", "g": "gram", "l": "litre", "uur": "hour", "stuk": "piece", "ton": "ton", "m": "metre",
               "m2": "m²", "m3": "m³"}
 
@@ -249,3 +251,17 @@ def to_csv(rows: list[dict[str, Any]]) -> str:
         w.writerow([r["label"], r["old"], r["new"], r.get("difference") or "", r["why"],
                     "You" if r["by"] == "you" else "Calculated", r.get("status") or ""])
     return "﻿" + buf.getvalue()  # BOM so Excel reads € and accents correctly
+
+
+_NUMBER_FIELDS = {"line_item_quantity", "line_item_unit_price", "line_item_amount", "subtotal", "vat_amount",
+                  "total", "vat_base", "quantity_total"}
+_BARE = re.compile(r"^\s*[-−]?\d[\d.,\s ]*\s*$")
+
+
+def in_original_format(field_type: str, original: str, typed: str) -> str:
+    """'25' typed over '€23,50 /kg' becomes '€25,00 /kg': a bare number keeps the figure's own format."""
+    if field_type not in _NUMBER_FIELDS or not _BARE.match(typed) or _BARE.match(original):
+        return typed
+    digits = re.sub(r"[^\d.,]", "", original)
+    value = parse_amount(typed, decimal_separator(digits) or ("," if "," in digits else "."))
+    return typed if value is None else format_like(original, value)

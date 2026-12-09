@@ -194,3 +194,52 @@ def make_scanned(pdf_bytes: bytes, dpi: int = 150) -> bytes:
     buf = io.BytesIO()
     out.save(buf)
     return buf.getvalue()
+
+
+def make_pieces_and_kg_invoice() -> bytes:
+    """A meat-wholesale style invoice: a pieces column ("Aantal") next to a kg column ("Hoeveelheid"),
+    price and amount in one run of text ("€23,50 /kg   €636,38"), headings inside the table, a credit
+    line, an unlabelled sum row and a VAT line "BTW Laag (9,0%) over €881,30"."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+
+    def t(x, y, text, size=9.0, right=False):
+        if right:
+            _right(page, x, y, text, size=size)
+        else:
+            _write(page, x, y, text, size)
+
+    t(30, 92, "Voorbeeld Klant B.V.")
+    t(30, 192, "Factuurdatum :  03-08-2025")
+    t(30, 204, "Factuurnr :")
+    t(120, 204, "253000")
+    page.draw_rect(pymupdf.Rect(30, 252, 566, 266), color=None, fill=(0.5, 0.5, 0.5))
+    t(30, 262, "Aantal")
+    t(69, 262, "Artikel")
+    t(396, 262, "Hoeveelheid", right=True)
+    t(451, 262, "Prijs")
+    t(490, 262, "Bedrag")
+    t(549, 262, "BTW")
+    t(30, 278, "Leverdatum 2-8-2025")
+    t(30, 290, "Pakbon 47000")
+    rows = [(325, "2,0", "100 Staartstuk graangevoerd", "27,08", "€23,50 /kg", "€636,38"),
+            (342, "0,0", "100 Staartstuk graangevoerd", "-27,08", "€23,50 /kg", "€-636,38"),
+            (382, "0,0", "200 Dunne lende heel", "25,07", "€23,50 /kg", "€589,15"),
+            (399, "0,0", "300 Lamsrack", "9,82", "€29,75 /kg", "€292,15")]
+    for y, pcs, desc, kg, price, amount in rows:
+        t(30, y, pcs)
+        t(69, y, desc)
+        t(396, y, kg, right=True)
+        t(423, y, price)
+        t(521, y, amount, right=True)
+        t(549, y, "Laag", size=7)
+    t(30, 367, "Factuurregels")
+    t(396, 422, "52,1500", right=True)
+    t(521, 422, "€881,30", right=True)
+    t(273, 462, "BTW Laag (9,0%) over €881,30")
+    t(521, 462, "€79,32", right=True)
+    t(336, 492, "Totaalbedrag")
+    t(521, 492, "€960,62", right=True)
+    out = doc.tobytes()
+    doc.close()
+    return out

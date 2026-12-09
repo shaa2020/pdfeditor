@@ -45,6 +45,7 @@ def format_like(original: str, value: Decimal, hint: str | None = None) -> str:
         return f"{value:.2f}"
     num = m.group(0)
     prefix, suffix = original[: m.start()], original[m.end():]
+    sign_inside = bool(re.search(r"\S\s*[-−]\s*$", prefix))  # "€-636,38": the minus goes after the €
     prefix = prefix.replace("-", "").replace("−", "")
     compact = re.sub(r"[\s ]", "", num)
     dec = decimal_separator(compact, hint)
@@ -70,7 +71,9 @@ def format_like(original: str, value: Decimal, hint: str | None = None) -> str:
             int_part = int_part[:-3]
         int_part = thousands.join([int_part] + groups)
     body = int_part + ((dec or ".") + frac if decimals else "")
-    return f"{prefix}{sign}{body}{suffix}" if not prefix.strip() else f"{sign}{prefix}{body}{suffix}"
+    if not prefix.strip() or sign_inside:
+        return f"{prefix}{sign}{body}{suffix}"
+    return f"{sign}{prefix}{body}{suffix}"
 
 
 def money_hint(fields: list[dict[str, Any]]) -> str | None:
@@ -168,6 +171,20 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
                 propose(a, (qv * pv).quantize(CENT, rounding=ROUND_HALF_UP),
                         f"{shown(str(q['id']))} × {shown(str(p['id']))}", "Quantity × unit price")
 
+    # 1b. total weight / quantity under the table = sum of the line quantities
+    qty_total = _best(fields, "quantity_total")
+    quantities = [g["line_item_quantity"] for g in groups.values() if g.get("line_item_quantity")]
+    if qty_total and quantities and any(str(q["id"]) in edited for q in quantities):
+        q_orig = [amount(str(q["id"]), True) for q in quantities]
+        t_orig = amount(str(qty_total["id"]), True)
+        q_now = [amount(str(q["id"])) for q in quantities]
+        if None not in q_orig + q_now and t_orig is not None and abs(sum(q_orig) - t_orig) <= TOLERANCE:
+            propose(qty_total, sum(q_now), f"Sum of {len(q_now)} line quantities", "Sum of the line quantities")
+        elif None not in q_orig and t_orig is not None:
+            notes.append(f"On the original, the total quantity {by_id[str(qty_total['id'])]['value']} is not the sum "
+                         f"of the line quantities ({format_like(by_id[str(qty_total['id'])]['value'], sum(q_orig), hint)}),"
+                         " so it isn't recalculated.")
+
     subtotal_f, vat_f, total_f = _best(fields, "subtotal"), _best(fields, "vat_amount"), _best(fields, "total")
     pct_f = _best(fields, "vat_percentage")
 
@@ -187,6 +204,14 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
                          f"the {len(originals)} line amounts ({format_like(by_id[str(subtotal_f['id'])]['value'], sum(originals), hint)})"
                          " — there may be a discount, extra charge or a line that wasn't recognised — so the subtotal"
                          " isn't recalculated.")
+
+    # 2b. "BTW 9% over €881,30": the amount the VAT is charged on follows the subtotal
+    base_line = _best(fields, "vat_base")
+    if base_line and subtotal_f and str(subtotal_f["id"]) in edited:
+        b_o, s_o = amount(str(base_line["id"]), True), amount(str(subtotal_f["id"]), True)
+        s_now = amount(str(subtotal_f["id"]))
+        if None not in (b_o, s_o, s_now) and abs(b_o - s_o) <= TOLERANCE:
+            propose(base_line, s_now, f"Equal to the subtotal {shown(str(subtotal_f['id']))}", "Equal to the subtotal")
 
     # 3. VAT amount = subtotal x VAT rate
     base_f = subtotal_f

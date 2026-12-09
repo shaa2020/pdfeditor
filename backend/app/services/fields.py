@@ -13,7 +13,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from app.services.pdf_engine import Line, Match, _match_from_span
+from app.services.pdf_engine import Line, Match, _match_from_span, line_segments
 
 DATE_VALUE = (
     r"(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-z]{3,10}\.?\s+\d{4}"
@@ -69,6 +69,9 @@ LABELLED_FIELDS: dict[str, tuple[str, str, str]] = {
                       r"(.{2,60})", "Payment terms"),
     "bic": (r"(bic|swift)", r"([A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)", "BIC / SWIFT"),
 }
+
+VAT_OVER_RE = re.compile(rf"\b(?:btw|vat|tax)\b[^%\d\n]{{0,30}}?\(?\s*(?P<pct>\d{{1,2}}(?:[.,]\d+)?)\s*(?P<pctsign>%)\s*\)?"
+                         rf"\s*(?:over|on|of|van|op|from|excl\.?)\s*(?P<base>{AMOUNT_VALUE[1:-1]})", re.I)
 
 CUSTOMER_LABEL = re.compile(r"^(bill\s*to|invoice\s*to|billed\s*to|customer|klant|factuur\s*aan|aan)\s*:?\s*$",
                             re.IGNORECASE)
@@ -154,6 +157,8 @@ FIELD_LABELS = {
     "customer_name": "Customer name",
     "company_name": "Company name",
     "vat_percentage": "VAT percentage",
+    "vat_base": "VAT charged on",
+    "quantity_total": "Total quantity",
     "line_item_description": "Product description",
     "line_item_quantity": "Quantity",
     "line_item_unit_price": "Unit price",
@@ -241,6 +246,25 @@ def detect_fields(lines: list[Line], page_widths: dict[int, float], company_name
         width = page_widths.get(page_no, 595)
         for line in page_lines:
             text = line.text
+            # "BTW Laag (9,0%) over €881,30    €79,32": rate, the amount it is charged on, and the VAT
+            vm = VAT_OVER_RE.search(text)
+            if vm:
+                add(_field("vat_percentage", line, vm.start("pct"), vm.end("pctsign"), 0.85, width, page_lines),
+                    (id(line), vm.start("pct")))
+                add(_field("vat_base", line, vm.start("base"), vm.end("base"), 0.85, width, page_lines),
+                    (id(line), vm.start("base")))
+                after = text[vm.end():]
+                am = re.match(rf"\s*{AMOUNT_VALUE}\s*$", after)
+                if am:
+                    s0 = vm.end() + am.start(1)
+                    add(_field("vat_amount", line, s0, vm.end() + am.end(1), 0.85, width, page_lines), (id(line), s0))
+                else:
+                    nb = _right_neighbour(line, page_lines)
+                    nm = re.match(rf"\s*{AMOUNT_VALUE}\s*$", nb.text) if nb else None
+                    if nb and nm:
+                        add(_field("vat_amount", nb, nm.start(1), nm.end(1), 0.85, width, page_lines),
+                            (id(nb), nm.start(1)))
+                continue
             for ftype, (label_re, value_re, _) in LABELLED_FIELDS.items():
                 lm = re.search(rf"(?<![\w]){label_re}\s*[:#.]?\s*", text, re.IGNORECASE)
                 if not lm:
@@ -330,6 +354,54 @@ def detect_fields(lines: list[Line], page_widths: dict[int, float], company_name
     return fields
 
 
+@dataclass
+class _Cell:
+    """One table cell: a run of a visual line between wide gaps ("€23,50 /kg" in "€23,50 /kg   €636,38")."""
+    line: Line
+    start: int
+    end: int
+
+    @property
+    def text(self) -> str:
+        return self.line.text[self.start:self.end]
+
+    @property
+    def bbox(self) -> tuple[float, float, float, float]:
+        boxes = [c.bbox for c in self.line.chars[self.start:self.end] if not c.c.isspace()]
+        return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+def _cells(line: Line) -> list[_Cell]:
+    return [_Cell(line, a, b) for a, b in line_segments(line)] or [_Cell(line, 0, len(line.text))]
+
+
+_NUMBER = re.compile(r"[-−]?\s*(?:€|EUR|\$|£)?\s*[-−]?\d[\d.,]*")
+_TOTAL_WORDS = re.compile(r"(sub\s*total|subtotaal|total|totaal|vat|btw|tax)", re.I)
+
+
+def _num(text: str) -> float | None:
+    """A rough value of a table number ("€1.234,50 /kg" -> 1234.5), only to compare columns."""
+    m = _NUMBER.search(text)
+    if not m:
+        return None
+    digits = re.sub(r"[^\d.,]", "", m.group(0))
+    neg = "-" in m.group(0) or "−" in m.group(0)
+    if "," in digits and "." in digits:
+        dec = "," if digits.rfind(",") > digits.rfind(".") else "."
+    elif "," in digits:
+        dec = "," if len(digits) - digits.rfind(",") - 1 != 3 else ("," if digits.count(",") == 1 and digits.startswith("0") else "")
+    elif "." in digits:
+        dec = "." if len(digits) - digits.rfind(".") - 1 != 3 or digits.count(".") == 1 and digits.startswith("0") else ""
+    else:
+        dec = ""
+    whole = digits.replace("," if dec == "." else ".", "").replace(dec, ".") if dec else digits.replace(",", "").replace(".", "")
+    try:
+        v = float(whole)
+    except ValueError:
+        return None
+    return -v if neg else v
+
+
 def _detect_line_items(page_lines: list[Line], width: float, taken: set,
                        custom_headers: dict[str, str] | None = None) -> list[DetectedField]:
     result: list[DetectedField] = []
@@ -341,58 +413,124 @@ def _detect_line_items(page_lines: list[Line], width: float, taken: set,
                 break
         else:
             bands.append([ln])
+
+    # the header row: column names may share one visual line ("Prijs   Bedrag   BTW")
     header_idx = None
-    columns: dict[str, Line] = {}
+    heads: list[tuple[str, _Cell]] = []
     for i, band in enumerate(bands):
-        cols = {}
-        for ln in band:
-            key = header_role(ln.text, custom_headers)
-            if key and key not in cols:
-                cols[key] = ln
-        if "description" in cols and len(cols) >= 3 and ("amount" in cols or "unit_price" in cols):
-            header_idx = i
-            columns = cols
+        found = [(header_role(c.text, custom_headers), c) for ln in band for c in _cells(ln)]
+        found = [(k, c) for k, c in found if k]
+        keys = {k for k, _ in found}
+        if "description" in keys and len(keys) >= 3 and ("amount" in keys or "unit_price" in keys):
+            header_idx, heads = i, found
             break
     if header_idx is None:
         return result
-    centers = {k: (v.bbox[0] + v.bbox[2]) / 2 for k, v in columns.items()}
-    row_no = 0
-    for band in bands[header_idx + 1:]:
-        joined = " ".join(ln.text for ln in band)
-        if re.search(r"(sub\s*total|subtotaal|total|totaal|vat|btw)", joined, re.I) and not any(
-            "description" == _nearest(ln, centers) for ln in band
-        ):
-            break
-        if len(band) < 2:
-            if row_no:
-                break
+    # several columns can be quantities ("Aantal" pieces and "Hoeveelheid" kg): each gets its own slot
+    names: list[str] = []
+    centers: dict[str, float] = {}
+    header_of: dict[str, _Cell] = {}
+    for key, cell in sorted(heads, key=lambda kc: kc[1].bbox[0]):
+        name = key if key not in centers else f"{key}#{sum(n.startswith(key) for n in names) + 1}"
+        if key != "quantity" and key in centers:
             continue
-        row_no += 1
+        names.append(name)
+        centers[name] = (cell.bbox[0] + cell.bbox[2]) / 2
+        header_of[name] = cell
+
+    def column(cell: _Cell) -> str:
+        """The header the cell sits under: the most horizontal overlap, else the closest edge or centre."""
+        x0, _, x1, _ = cell.bbox
+        overlap = {k: min(x1, h.bbox[2]) - max(x0, h.bbox[0]) for k, h in header_of.items()}
+        best = max(overlap, key=lambda k: overlap[k])
+        if overlap[best] > 0:
+            return best
+        c = (x0 + x1) / 2
+        return min(header_of, key=lambda k: min(abs(header_of[k].bbox[0] - x0), abs(header_of[k].bbox[2] - x1),
+                                                abs(centers[k] - c)))
+
+    rows: list[dict[str, _Cell]] = []
+    sum_row: dict[str, _Cell] | None = None
+    for band in bands[header_idx + 1:]:
+        cols: dict[str, _Cell] = {}
         for ln in band:
-            col = _nearest(ln, centers)
-            ftype = {
-                "description": "line_item_description",
-                "quantity": "line_item_quantity",
-                "unit_price": "line_item_unit_price",
-                "amount": "line_item_amount",
-            }.get(col)
-            if ftype and (id(ln), 0) not in taken:
-                taken.add((id(ln), 0))
-                f = _field(ftype, ln, 0, len(ln.text), 0.7, width, page_lines, group=f"line_{row_no}")
-                if col in ("quantity", "unit_price"):
-                    unit = unit_of(columns[col].text) or unit_of(" ".join(
-                        columns[k].text for k in ("quantity", "unit_price") if k in columns)) or _value_unit(ln.text)
-                    if unit:
-                        f.match["unit"] = unit
-                    f.match["header"] = columns[col].text.strip()
-                result.append(f)
-        if row_no > 200:
+            for cell in _cells(ln):
+                cols.setdefault(column(cell), cell)
+        numeric = {k for k, c in cols.items() if k != "description" and _NUMBER.search(c.text)}
+        has_money = bool(numeric & {"amount", "unit_price"})
+        desc = cols.get("description")
+        if _TOTAL_WORDS.search(" ".join(ln.text for ln in band)) and not (desc and has_money and not
+                                                                           _TOTAL_WORDS.search(desc.text)):
             break
+        if not has_money:
+            if rows and not any(ln.text.strip() for ln in band):
+                break
+            continue  # a heading inside the table ("Pakbon 47998", "Factuurregels")
+        if not desc or not re.search(r"[A-Za-z]", desc.text):
+            if rows and "amount" in cols:
+                sum_row = cols  # the unlabelled total under the amounts column
+            break
+        rows.append(cols)
+        if len(rows) > 200:
+            break
+
+    # which quantity column the amounts follow from (amount = quantity x price)
+    quantity = None
+    qty_cols = [n for n in names if n.startswith("quantity")]
+    if len(qty_cols) > 1:
+        def fits(n: str) -> int:
+            hits = 0
+            for r in rows:
+                q, p, a = (_num(r[k].text) if k in r else None for k in (n, "unit_price", "amount"))
+                if None not in (q, p, a) and abs(q * p - a) <= max(0.02, abs(a) * 0.001):
+                    hits += 1
+            return hits
+        quantity = max(qty_cols, key=lambda n: (fits(n), qty_cols.index(n)))
+    elif qty_cols:
+        quantity = qty_cols[0]
+
+    roles = {"description": "line_item_description", "unit_price": "line_item_unit_price",
+             "amount": "line_item_amount"}
+    if quantity:
+        roles[quantity] = "line_item_quantity"
+    for row_no, cols in enumerate(rows, start=1):
+        for name, cell in cols.items():
+            ftype = roles.get(name)
+            key = (id(cell.line), cell.start)
+            if not ftype or key in taken:
+                continue
+            taken.add(key)
+            f = _field(ftype, cell.line, cell.start, cell.end, 0.7, width, page_lines, group=f"line_{row_no}")
+            if ftype in ("line_item_quantity", "line_item_unit_price"):
+                head = header_of[name].text
+                unit = unit_of(head) or unit_of(" ".join(header_of[k].text for k in (quantity, "unit_price")
+                                                         if k and k in header_of)) or _value_unit(cell.text)
+                if not unit and ftype == "line_item_quantity" and "unit_price" in cols:
+                    unit = _value_unit(cols["unit_price"].text)  # "€23,50 /kg" makes the quantity kilos
+                if unit:
+                    f.match["unit"] = unit
+                f.match["header"] = head.strip()
+            result.append(f)
+    if sum_row and quantity and quantity in sum_row:
+        cell = sum_row[quantity]
+        if (id(cell.line), cell.start) not in taken and _num(cell.text) is not None:
+            taken.add((id(cell.line), cell.start))
+            f = _field("quantity_total", cell.line, cell.start, cell.end, 0.7, width, page_lines)
+            unit = unit_of(header_of[quantity].text) or (rows and _value_unit(rows[0].get("unit_price", rows[0]["description"]).text))
+            if unit:
+                f.match["unit"] = unit
+            result.append(f)
+    if sum_row and "amount" in sum_row:
+        cell = sum_row["amount"]
+        if (id(cell.line), cell.start) not in taken and _num(cell.text) is not None:
+            taken.add((id(cell.line), cell.start))
+            result.append(_field("subtotal", cell.line, cell.start, cell.end, 0.75, width, page_lines))
     return result
 
 
 def _value_unit(text: str) -> str | None:
-    m = re.search(r"\d\s*(kg|kgs|g|gr|gram|ton|l|ltr|liter|m2|m3|m|uur|uren|hrs?|st|stuks|pcs)\b", text, re.I)
+    m = re.search(r"(?:\d\s*|/\s*|\bper\s+)(kg|kgs|g|gr|gram|ton|l|ltr|liter|m2|m3|m|uur|uren|hrs?|st|stuks|pcs)\b",
+                  text, re.I)
     return unit_of(f"per {m.group(1)}") or m.group(1).lower() if m else None
 
 

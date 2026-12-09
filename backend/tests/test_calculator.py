@@ -80,3 +80,15 @@ def test_figures_linked_from_the_page(client):
     bad = client.post(f"{base}/calculator", json={"cells": [
         _send("extra_1", "amount", {**cell, "original": "€ 9,99"}, "€ 1,00", label="Line 1 amount")]})
     assert bad.status_code == 400
+
+
+def test_vat_base_follows_the_subtotal(client):
+    from app.services.samples import make_pieces_and_kg_invoice
+    _doc, _job_, base = _job(client, make_pieces_and_kg_invoice(), "calc-base.pdf")
+    sheet = client.get(f"{base}/calculator").json()
+    assert len(sheet["lines"]) == 4 and _cell(sheet, "line_1", "quantity")["value"] == "27,08"
+    r = client.post(f"{base}/calculator", json={"cells": [
+        _send("totals", "subtotal", _cell(sheet, "totals", "subtotal"), "€900,00", label="Subtotal")]})
+    assert r.status_code == 200, r.text
+    base_change = next(c for c in r.json()["changes"] if c.get("calc_cell") == ["totals", "vat_base"])
+    assert base_change["new_text"] == "€900,00" and base_change["original_text"] == "€881,30"
