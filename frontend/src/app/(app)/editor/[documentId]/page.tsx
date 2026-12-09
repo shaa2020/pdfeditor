@@ -17,6 +17,7 @@ import { InlineEditor, ShortcutsDialog, SignatureDialog, StyleControls, downscal
 import { changeTone, changesKey, itemApi } from "@/components/editor/item-actions";
 import { CalcNotes, CalculationTable } from "@/components/editor/calculation-table";
 import { TableColumnsDialog } from "@/components/editor/table-columns-dialog";
+import { InvoiceCalculator, PickBanner, type PickTarget, type Picked } from "@/components/editor/invoice-calculator";
 import { ApprovalBanner, InvoiceChecks, SendForApprovalHint, checkCounts, useItemChecks } from "@/components/editor/review-panels";
 import { PageCompare, type CompareMode } from "@/components/pdf/page-compare";
 import { PageThumbnails, type PageMark } from "@/components/pdf/page-thumbnails";
@@ -96,6 +97,9 @@ export default function SingleEditorPage() {
   const [proposals, setProposals] = useState<TotalsProposal[]>([]);
   const [calc, setCalc] = useState<ItemCalculation | null>(null);
   const [columnsOpen, setColumnsOpen] = useState(false);
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [calcPick, setCalcPick] = useState<PickTarget | null>(null);
+  const [calcPicked, setCalcPicked] = useState<Picked | null>(null);
   const [totalsDismissed, setTotalsDismissed] = useState("");
   const imageInput = useRef<HTMLInputElement>(null);
   const imageCover = useRef(false);
@@ -371,6 +375,11 @@ export default function SingleEditorPage() {
     } else if (hid.startsWith("f:")) {
       const f = fields.find((x) => x.id === hid.slice(2));
       if (!f) return;
+      if (calcPick) {
+        setCalcPicked({ ...calcPick, field: f });
+        setCalcPick(null);
+        return;
+      }
       setSelection({ kind: "field", field: f });
       if (!locked) setInline({ mode: "field", field: f, page: f.page, rect: f.rect, text: f.value });
     }
@@ -378,6 +387,11 @@ export default function SingleEditorPage() {
   const onTextTarget = (tid: string) => {
     const l = lines.find((x) => `l:${x.index}` === tid);
     if (!l || locked) return;
+    if (calcPick) {
+      setCalcPicked({ ...calcPick, line: l });
+      setCalcPick(null);
+      return;
+    }
     const rect = [l.bbox[0] - 0.5, l.bbox[1] - 0.5, l.bbox[2] + 0.5, l.bbox[3] + 0.5];
     setSelection({ kind: "area", page: l.page, rect, text: l.text });
     setInline({ mode: "line", line: l, page: l.page, rect, text: l.text });
@@ -611,6 +625,10 @@ export default function SingleEditorPage() {
         <>
           <Button variant="ghost" size="icon-sm" onClick={undo} disabled={!historyLen.undo || busy} aria-label="Undo" title="Undo (Ctrl+Z)"><Undo2 /></Button>
           <Button variant="ghost" size="icon-sm" onClick={redo} disabled={!historyLen.redo || busy} aria-label="Redo" title="Redo (Ctrl+Shift+Z)"><Redo2 /></Button>
+          <div className="mx-1 h-5 w-px bg-border" />
+          <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" onClick={() => setCalcOpen(true)} disabled={!ia} title="Invoice calculator: change any figure, totals follow">
+            <Calculator /> <span className="hidden sm:inline">Calculator</span>
+          </Button>
         </>
       )}
       {canSelect && (
@@ -830,6 +848,13 @@ export default function SingleEditorPage() {
       <input ref={imageInput} type="file" accept="image/png,image/jpeg" className="hidden" onChange={(e) => { onImageFile(e.target.files?.[0]); e.target.value = ""; }} />
       <SignatureDialog open={signatureOpen} onOpenChange={setSignatureOpen} onDone={onSignature} />
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      {ia && !locked && (
+        <InvoiceCalculator open={calcOpen} hidden={!!calcPick} ia={ia} run={(fn) => run(fn)} picked={calcPicked}
+          onClose={() => { setCalcOpen(false); setCalcPick(null); setCalcPicked(null); }}
+          onPick={(t) => { setCalcPicked(null); setCalcPick(t); setTool(null); setInline(null); setCompare(false); }}
+          onApplied={(_, n) => { toast.success(`${n} figure${n === 1 ? "" : "s"} from the calculator added for review`); setCalcOpen(false); setCalcPicked(null); setTab("changes"); }} />
+      )}
+      {calcPick && <PickBanner target={calcPick} onCancel={() => setCalcPick(null)} />}
       <TableColumnsDialog open={columnsOpen} onOpenChange={setColumnsOpen} documentId={doc.id} companyName={doc.company?.name ?? null} lines={lines}
         onSaved={(d) => { setDoc(d); if (ia) api.get<DetectedField[]>(ia.fieldsUrl).then(setFields).catch(() => undefined); }} />
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_380px]">
@@ -849,11 +874,12 @@ export default function SingleEditorPage() {
               </div>
               <div className="flex shrink-0 gap-1">
                 <Button size="sm" loading={busy} onClick={async () => { const it = await run(() => ia!.applyTotals()); if (it) { toast.success(`${proposals.length} updated total(s) added for review`); setTab("changes"); } }}><Calculator /> Update totals</Button>
+                <Button size="sm" variant="outline" onClick={() => setCalcOpen(true)}>Calculator</Button>
                 <Button size="icon-sm" variant="ghost" className="h-8 w-8" aria-label="Dismiss" onClick={() => setTotalsDismissed(calcKey)}><X /></Button>
               </div>
             </div>
           )}
-          {!locked && (calc?.notes?.length ?? 0) > 0 && <CalcNotes notes={calc!.notes!} />}
+          {!locked && (calc?.notes?.length ?? 0) > 0 && <CalcNotes notes={calc!.notes!} onOpenCalculator={() => setCalcOpen(true)} />}
           {showThumbs && <PageThumbnails orientation="horizontal" className="lg:hidden" pdf={originalPdf} page={page} onPage={setPage} marks={marks} />}
           <div className="flex gap-3">
             {showThumbs && <PageThumbnails className={cn("hidden w-[100px] shrink-0 lg:block", paneHeight)} pdf={originalPdf} page={page} onPage={setPage} marks={marks} />}
@@ -945,6 +971,12 @@ export default function SingleEditorPage() {
                         </li>
                       ))}
                     </ol>
+                    {!locked && ia && (
+                      <button type="button" onClick={() => setCalcOpen(true)} className="flex w-full items-center gap-2 rounded-lg border p-3 text-left hover:bg-accent">
+                        <Calculator className="h-4 w-4 text-primary" />
+                        <span className="flex-1"><span className="font-medium">Change amounts, prices or weights</span><span className="block text-xs text-muted-foreground">Open the calculator: edit any figure and the totals follow</span></span>
+                      </button>
+                    )}
                     <button type="button" onClick={() => setTab("checks")} className="flex w-full items-center gap-2 rounded-lg border p-3 text-left hover:bg-accent">
                       {checkTotals.errors || checkTotals.warnings ? <ShieldAlert className={cn("h-4 w-4", checkTotals.errors ? "text-destructive" : "text-amber-600")} /> : <ShieldCheck className="h-4 w-4 text-success" />}
                       <span className="flex-1">

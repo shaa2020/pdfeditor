@@ -1,5 +1,5 @@
 import { api } from "@/lib/api";
-import type { ApprovalState, Change, ItemCalculation, ItemChecks, JobDetail, JobItem, StampColor, StyleOverride, TotalsProposal } from "@/lib/types";
+import type { ApprovalState, CalcCellOut, CalcSheet, Change, ItemCalculation, ItemChecks, JobDetail, JobItem, StampColor, StyleOverride, TotalsProposal } from "@/lib/types";
 
 /** API helpers for editing a single job item (single editor and bulk review share them). */
 export function itemApi(jobId: string, itemId: string) {
@@ -33,6 +33,8 @@ export function itemApi(jobId: string, itemId: string) {
     totals: () => api.get<TotalsProposal[]>(`${base}/totals`),
     applyTotals: () => api.post<JobItem>(`${base}/changes/totals`),
     fieldsUrl: `${base}/fields`,
+    calculator: () => api.get<CalcSheet>(`${base}/calculator`),
+    applyCalculator: (cells: CalcCellOut[]) => api.post<JobItem>(`${base}/calculator`, { cells }),
     calculation: () => api.get<ItemCalculation>(`${base}/calculation`),
     checks: (vies = false) => api.get<ItemChecks>(`${base}/checks${vies ? "?vies=true" : ""}`),
     approval: () => api.get<ApprovalState>(`${base}/approval`),

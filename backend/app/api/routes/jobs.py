@@ -3,7 +3,9 @@
 import uuid
 from datetime import datetime, timezone
 
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -42,6 +44,7 @@ from app.services import documents as doc_service
 from app.services import editing
 from app.services import approvals as approval_service
 from app.services import calculation as calc_service
+from app.services import calculator as calculator_service
 from app.services.audit import audit
 from app.services.zips import build_zip
 from app.workers.tasks import dispatch
@@ -107,6 +110,8 @@ def _sync_totals(db: Session, item: EditingJobItem, changes: list) -> list:
     figures that no longer follow from any edit are removed. A figure inside text the user edited
     on the page is left to the user (two changes on one piece of text would collide).
     """
+    if any(c.get("source") == "calculator" and c.get("status") != "rejected" for c in changes):
+        return changes  # the calculator's sheet is in charge of the figures now
     fields = _field_dicts(db, item)
     proposals = {p.field_id: p for p in calc_service.suggest(fields, changes)}
     by_id = {f["id"]: f["record"] for f in fields}
@@ -626,6 +631,89 @@ def item_calculation(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depend
     calc_service.suggest(fields, changes, notes)
     return {"rows": calc_service.build_record(fields, changes), "outdated": calc_service.outdated(fields, changes),
             "notes": list(dict.fromkeys(notes))}
+
+
+@router.get("/{job_id}/items/{item_id}/calculator")
+def get_calculator(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(get_db),
+                   _: User = Depends(get_current_user)):
+    """The invoice's figures as an editable sheet (see services/calculator.py)."""
+    item = get_item_or_404(db, get_job_or_404(db, job_id), item_id)
+    fields = _field_dicts(db, item)
+    for f in fields:
+        f.pop("record", None)
+    return calculator_service.sheet(fields, item.changes or [])
+
+
+class CalculatorCellIn(BaseModel):
+    row: str = Field(max_length=40)
+    col: Literal["description", "quantity", "unit_price", "amount", "subtotal", "vat_rate", "vat_amount", "total"]
+    field_id: uuid.UUID | None = None
+    page: int | None = Field(default=None, ge=0)
+    rect: list[float] | None = Field(default=None, min_length=4, max_length=4)
+    line_text: str | None = Field(default=None, max_length=1000)
+    original: str = Field(max_length=200)
+    value: str = Field(max_length=200)
+    label: str = Field(default="", max_length=200)
+    computed: bool = False
+    locked: bool = False
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class CalculatorApplyIn(BaseModel):
+    cells: list[CalculatorCellIn] = Field(max_length=500)
+
+
+@router.post("/{job_id}/items/{item_id}/calculator", response_model=JobItemOut)
+def apply_calculator(job_id: uuid.UUID, item_id: uuid.UUID, body: CalculatorApplyIn,
+                     db: Session = Depends(get_db), _: User = Depends(require_role("editor"))):
+    """Write the calculator's changed cells into the PDF as changes for review."""
+    item = _editable_item(db, job_id, item_id)
+    records = {str(r.id): r for r in db.scalars(select(DetectedFieldRecord).where(
+        DetectedFieldRecord.version_id == item.base_version_id))}
+    changes = [dict(c) for c in item.changes or []]
+    added = 0
+    for cell in body.cells:
+        fid = str(cell.field_id) if cell.field_id else None
+        rect = [round(v, 1) for v in cell.rect] if cell.rect else None
+
+        def same_spot(c: dict) -> bool:
+            if c.get("calc_cell") == [cell.row, cell.col]:
+                return True
+            if fid and c.get("field_id") == fid:
+                return True
+            return bool(rect and not c.get("field_id") and c.get("page") == cell.page and c.get("rect")
+                        and [round(v, 1) for v in c["rect"]] == rect)
+        changes = [c for c in changes if not same_spot(c)]
+        if cell.value.strip() == cell.original.strip():
+            continue  # back to the original: nothing to write
+        if fid:
+            rec = records.get(fid)
+            if rec is None:
+                raise HTTPException(404, f"{cell.label or 'A figure'} is no longer on this document version.")
+            change = editing.change_for_field(rec.match, cell.value, rec.field_type)
+            change.update(field_id=fid, field_label=cell.label or rec.label)
+        elif cell.page is not None and rect and cell.line_text:
+            if cell.original not in cell.line_text:
+                raise HTTPException(400, f"“{cell.original}” is not in the text you linked for {cell.label}.")
+            try:
+                change = editing.change_for_region(item, cell.page, cell.rect,
+                                                   cell.line_text.replace(cell.original, cell.value, 1))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+            change["field_label"] = cell.label
+        else:
+            continue  # not on the PDF: nothing to write it into
+        change.update(source="calculator", calc_cell=[cell.row, cell.col], calc_old=cell.original,
+                      calc_new=cell.value, calc_label=cell.label, calc_type=calculator_service.CELL_TYPES[cell.col],
+                      calc_locked=cell.locked)
+        if cell.computed:
+            change.update(auto="calculator", calc_reason=cell.reason, needs_review=False,
+                          warnings=[f"Calculated in the calculator: {cell.reason}."] if cell.reason else [])
+        changes.append(change)
+        added += 1
+    _save_changes(item, changes)
+    db.commit()
+    return item
 
 
 @router.post("/{job_id}/items/{item_id}/changes/totals", response_model=JobItemOut)

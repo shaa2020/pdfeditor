@@ -162,7 +162,7 @@ export function AuditCalculation({ details, filename }: { details: Record<string
 }
 
 /** Why some figures did not follow from the edits (shown so a silent "nothing happened" never occurs). */
-export function CalcNotes({ notes, className }: { notes: string[]; className?: string }) {
+export function CalcNotes({ notes, className, onOpenCalculator }: { notes: string[]; className?: string; onOpenCalculator?: () => void }) {
   if (!notes.length) return null;
   return (
     <div className={cn("rounded-lg border border-warning/50 bg-warning/10 px-3 py-2 text-xs", className)} role="status">
@@ -170,7 +170,9 @@ export function CalcNotes({ notes, className }: { notes: string[]; className?: s
       <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
         {notes.map((n) => <li key={n}>{n}</li>)}
       </ul>
-      <p className="mt-1 text-muted-foreground">Update these figures yourself if needed.</p>
+      <p className="mt-1 text-muted-foreground">
+        Update these figures yourself if needed{onOpenCalculator ? <>, or <button type="button" className="font-medium text-primary underline-offset-2 hover:underline" onClick={onOpenCalculator}>open the calculator</button> to set every figure in one place</> : ""}.
+      </p>
     </div>
   );
 }

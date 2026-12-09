@@ -415,6 +415,7 @@ export function PdfViewer({
                       key={t.id}
                       type="button"
                       aria-label="Edit this text"
+                      data-tid={t.id}
                       onClick={(e) => { e.stopPropagation(); onTextTargetClick?.(t.id); }}
                       className="absolute cursor-text rounded-[2px] outline-1 -outline-offset-1 outline-primary/0 transition-colors hover:bg-primary/8 hover:outline hover:outline-primary/50"
                       style={{ left: pos.left - 1, top: pos.top - 1, width: pos.width + 2, height: pos.height + 2 }}

@@ -106,6 +106,8 @@ def unmatched_notes(fields: list[dict[str, Any]], changes: list[dict[str, Any]])
     for c in changes or []:
         if c.get("status") == "rejected" or c.get("auto") == "totals" or c.get("kind") not in (None, "text"):
             continue
+        if c.get("source") == "calculator":
+            continue  # set in the calculator, which works out what follows from it
         new, old = c.get("new_text") or "", c.get("original_text") or ""
         if not any(ch.isdigit() for ch in new + old):
             continue
@@ -119,12 +121,12 @@ def unmatched_notes(fields: list[dict[str, Any]], changes: list[dict[str, Any]])
         where = f"“{old.strip()}” → “{new.strip()}” on page {int(c.get('page') or 0) + 1}"
         if not has_lines:
             notes.append(f"Your change {where} isn't on a figure DocuFlow recognised, and no line items were "
-                         "recognised on this invoice, so nothing was recalculated. Use “Set the columns” in the "
-                         "Fields tab, then edit the price again.")
+                         "recognised on this invoice, so nothing was recalculated. Open the calculator to set the "
+                         "figures that follow from it.")
         else:
             notes.append(f"Your change {where} isn't on a recognised figure (quantity, price, line amount, "
-                         "subtotal, VAT or total), so nothing was recalculated. Edit it from the Fields tab, or use "
-                         "“Set the columns” if the line items are read wrongly.")
+                         "subtotal, VAT or total), so nothing was recalculated. Open the calculator to set the "
+                         "figures that follow from it.")
     return notes
 
 
@@ -185,6 +187,8 @@ def build_record(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) ->
         if f["field_type"] not in FINANCIAL or eff["value"] == f["value"]:
             continue
         c = eff["change"]
+        if c.get("source") == "calculator":
+            continue  # recorded below from the calculator's own cell values
         auto = c.get("auto") == "totals"
         if f["field_type"] == "vat_percentage":
             a, b = parse_percentage(f["value"]), parse_percentage(eff["value"])
@@ -206,8 +210,27 @@ def build_record(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) ->
             "status": c.get("status", "pending"),
             "change_id": c.get("id"),
         })
+    for c in changes or []:
+        if c.get("source") != "calculator" or c.get("calc_type") not in ORDER:
+            continue
+        computed = c.get("auto") == "calculator"
+        old, new = c.get("calc_old", ""), c.get("calc_new", "")
+        cell = c.get("calc_cell") or ["", ""]
+        rows.append({
+            "field_id": c.get("field_id") or c.get("id"),
+            "field_type": c["calc_type"],
+            "label": c.get("calc_label") or c.get("field_label") or "",
+            "line": int(cell[0].split("_")[-1]) if cell[0].split("_")[-1].isdigit() else None,
+            "old": old, "new": new,
+            "difference": difference(old, new, hint) if c["calc_type"] != "vat_percentage" else None,
+            "by": "calculated" if computed else "you",
+            "why": (c.get("calc_reason") or "Calculated") if computed else "Edited by you",
+            "formula": c.get("calc_reason") if computed else None,
+            "status": c.get("status", "pending"),
+            "change_id": c.get("id"),
+        })
     rows.sort(key=lambda r: (r["by"] != "you", ORDER[r["field_type"]] if r["by"] != "you" else 0,
-                             r["line"] or 0, ORDER[r["field_type"]]))
+                             r["line"] is None, r["line"] or 0, ORDER[r["field_type"]]))
     return rows
 
 

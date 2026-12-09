@@ -130,6 +130,44 @@ export interface ItemCalculation {
   notes?: string[];
 }
 
+/** One figure in the invoice calculator; null in a sheet when it wasn't found on the PDF. */
+export interface CalcCell {
+  field_id: string | null;
+  page: number;
+  rect: number[];
+  /** the figure as printed on the original */
+  original: string;
+  /** the figure now (after edits) */
+  value: string;
+  /** for a figure linked by clicking the page: the whole piece of text it sits in */
+  line_text: string | null;
+  locked: boolean;
+}
+
+export type CalcLineColumn = "description" | "quantity" | "unit_price" | "amount";
+export type CalcTotalName = "subtotal" | "vat_rate" | "vat_amount" | "total";
+
+export interface CalcSheet {
+  decimal: "," | ".";
+  lines: { key: string; unit: string | null; cells: Record<CalcLineColumn, CalcCell | null> }[];
+  totals: Record<CalcTotalName, CalcCell | null>;
+}
+
+export interface CalcCellOut {
+  row: string;
+  col: CalcLineColumn | CalcTotalName;
+  field_id: string | null;
+  page: number | null;
+  rect: number[] | null;
+  line_text: string | null;
+  original: string;
+  value: string;
+  label: string;
+  computed: boolean;
+  locked: boolean;
+  reason: string | null;
+}
+
 export type ColumnRole = "description" | "quantity" | "unit_price" | "amount" | "vat_rate" | "ignore";
 
 export interface HeaderCell {
