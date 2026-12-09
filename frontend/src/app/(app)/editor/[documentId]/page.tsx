@@ -114,7 +114,6 @@ export default function SingleEditorPage() {
   const item: JobItem | undefined = job?.items[0];
   const ia = useMemo(() => (job && item ? itemApi(job.id, item.id) : null), [job, item]);
   const changes = useMemo(() => item?.changes ?? [], [item]);
-  const hasLines = useMemo(() => fields.some((f) => f.group && (f.field_type === "line_item_amount" || f.field_type === "line_item_unit_price")), [fields]);
   const key = useMemo(() => changesKey(changes), [changes]);
   const completed = job?.status === "completed";
   const awaiting = job?.status === "awaiting_approval";
@@ -632,11 +631,9 @@ export default function SingleEditorPage() {
           <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" onClick={() => setCalcOpen(true)} disabled={!ia} title="Invoice calculator: change any figure, totals follow">
             <Calculator /> <span className="hidden sm:inline">Calculator</span>
           </Button>
-          {hasLines && (
-            <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" onClick={() => setAddLineOpen(true)} disabled={!ia} title="Add a line under the invoice lines; the totals follow">
-              <ListPlus /> <span className="hidden sm:inline">Add line</span>
-            </Button>
-          )}
+          <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" onClick={() => setAddLineOpen(true)} disabled={!ia} title="Add a line under the invoice lines; the totals follow">
+            <ListPlus /> <span className="hidden sm:inline">Add line</span>
+          </Button>
         </>
       )}
       {canSelect && (
@@ -857,7 +854,8 @@ export default function SingleEditorPage() {
       <SignatureDialog open={signatureOpen} onOpenChange={setSignatureOpen} onDone={onSignature} />
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       {ia && !locked && (
-        <AddLineDialog open={addLineOpen} onOpenChange={setAddLineOpen} ia={ia}
+        <AddLineDialog open={addLineOpen} onOpenChange={setAddLineOpen} ia={ia} fieldsKey={fields.length}
+          onSetColumns={can("editor") ? () => { setAddLineOpen(false); setColumnsOpen(true); } : undefined}
           onAdded={(it) => { updateItem(it); toast.success("Line added for review. The totals were updated"); setTab("changes"); }} />
       )}
       {ia && !locked && (

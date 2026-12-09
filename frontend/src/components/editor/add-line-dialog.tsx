@@ -17,11 +17,17 @@ export function AddLineDialog({
   onOpenChange,
   ia,
   onAdded,
+  onSetColumns,
+  fieldsKey,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   ia: Ia;
   onAdded: (item: JobItem) => void;
+  /** opens the line-item columns dialog, for invoices whose lines were not recognised */
+  onSetColumns?: () => void;
+  /** changes when the detected fields are reloaded */
+  fieldsKey?: number;
 }) {
   const [info, setInfo] = useState<LineInfo | null>(null);
   const [description, setDescription] = useState("");
@@ -36,7 +42,7 @@ export function AddLineDialog({
     if (!open) return;
     setDescription(""); setQuantity(""); setPrice(""); setAmount(""); setAmountTyped(false); setError("");
     ia.lineInfo().then(setInfo).catch(() => setInfo({ available: false }));
-  }, [open, ia]);
+  }, [open, ia, fieldsKey]);
 
   const ex = info?.available ? info.example : undefined;
   const has = (col: string) => !info?.available || info.columns.includes(col);
@@ -73,7 +79,14 @@ export function AddLineDialog({
           </DialogDescription>
         </DialogHeader>
         {info && !info.available ? (
-          <Notice variant="warning">No invoice lines were recognised on this document, so a line can&apos;t be added under them.</Notice>
+          <div className="space-y-3">
+            <Notice variant="warning">No invoice lines were recognised on this document yet, so DocuFlow doesn&apos;t know where to put a new line.</Notice>
+            {onSetColumns && (
+              <p className="text-sm text-muted-foreground">
+                Show DocuFlow the table&apos;s columns (description, quantity, price, amount) and the lines are read again. Then come back to Add line.
+              </p>
+            )}
+          </div>
         ) : (
           <form id="add-line" onSubmit={submit} className="space-y-3">
             <div className="space-y-1.5">
@@ -108,6 +121,7 @@ export function AddLineDialog({
         )}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          {info?.available === false && onSetColumns && <Button onClick={onSetColumns}>Set the table columns</Button>}
           {info?.available !== false && (
             <Button type="submit" form="add-line" loading={saving} disabled={!description.trim() || !shownAmount.trim()}>Add line</Button>
           )}
