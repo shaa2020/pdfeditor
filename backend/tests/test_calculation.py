@@ -69,20 +69,17 @@ def test_price_per_kg_flows_into_totals_and_record(client):
     fields = client.get(f"{base}/fields").json()
     price = next(f for f in fields if f["field_type"] == "line_item_unit_price" and f["group"] == "line_1")
     assert price["value"] == "€ 2,40"
-    client.post(f"{base}/changes/field", json={"field_id": price["id"], "new_value": "€ 2,65"})
-    sug = {s["field_type"]: s for s in client.get(f"{base}/totals").json()}
+    item = client.post(f"{base}/changes/field", json={"field_id": price["id"], "new_value": "€ 2,65"}).json()
+    auto = {c["field_type"]: c for c in item["changes"] if c.get("auto") == "totals"}
     # 125 kg x 2,65 = 331,25; subtotal 331,25 + 13,75 + 6,00 = 351,00; 9% VAT = 31,59; total 382,59
-    assert sug["line_item_amount"]["new"] == "€ 331,25"
-    assert sug["line_item_amount"]["reason"] == "125,0 kg × € 2,65"
-    assert sug["subtotal"]["new"] == "€ 351,00"
-    assert sug["vat_amount"]["new"] == "€ 31,59" and sug["vat_amount"]["reason"] == "9% of € 351,00"
-    assert sug["total"]["new"] == "€ 382,59" and sug["total"]["reason"] == "€ 351,00 + € 31,59"
+    assert auto["line_item_amount"]["new_text"] == "€ 331,25"
+    assert auto["line_item_amount"]["calc_reason"] == "125,0 kg × € 2,65"
+    assert auto["subtotal"]["new_text"] == "€ 351,00"
+    assert auto["vat_amount"]["new_text"] == "€ 31,59" and auto["vat_amount"]["calc_reason"] == "9% of € 351,00"
+    assert auto["total"]["new_text"] == "€ 382,59" and auto["total"]["calc_reason"] == "€ 351,00 + € 31,59"
+    preview = pymupdf.open(stream=client.get(f"{base}/preview").content, filetype="pdf")[0].get_text()
+    assert "€ 382,59" in preview and "€ 331,25" in preview
 
-    calc = client.get(f"{base}/calculation").json()
-    assert [r["label"] for r in calc["rows"]] == ["Line 1 price per kg (Tomaten los)"]
-    assert len(calc["outdated"]) == 4
-
-    client.post(f"{base}/changes/totals")
     calc = client.get(f"{base}/calculation").json()
     assert calc["outdated"] == []
     rows = calc["rows"]
@@ -121,8 +118,33 @@ def test_page_edit_of_a_quantity_counts(client):
     qty = next(f for f in fields if f["field_type"] == "line_item_quantity" and f["group"] == "line_2")
     r = client.post(f"{base}/changes/region", json={"page": qty["page"], "rect": qty["rect"], "new_text": "20,0 kg"})
     assert r.status_code == 200, r.text
-    sug = {s["field_type"]: s["new"] for s in client.get(f"{base}/totals").json()}
-    assert sug["line_item_amount"] == "€ 22,00"  # 20 kg x 1,10
+    auto = {c["field_type"]: c["new_text"] for c in r.json()["changes"] if c.get("auto") == "totals"}
+    assert auto["line_item_amount"] == "€ 22,00"  # 20 kg x 1,10
+
+
+def test_typing_over_a_calculated_figure_keeps_it(client):
+    _doc, _job_, base = _job(client, make_weight_invoice(), "kg3.pdf")
+    fields = client.get(f"{base}/fields").json()
+    price = next(f for f in fields if f["field_type"] == "line_item_unit_price" and f["group"] == "line_1")
+    item = client.post(f"{base}/changes/field", json={"field_id": price["id"], "new_value": "€ 2,65"}).json()
+    total = next(c for c in item["changes"] if c.get("auto") == "totals" and c["field_type"] == "total")
+    item = client.patch(f"{base}/changes/{total['id']}", json={"new_text": "€ 380,00"}).json()
+    totals = [c for c in item["changes"] if c["field_type"] == "total"]
+    assert len(totals) == 1 and totals[0]["new_text"] == "€ 380,00" and not totals[0].get("auto")
+    rows = client.get(f"{base}/calculation").json()["rows"]
+    assert next(r for r in rows if r["field_type"] == "total")["by"] == "you"
+
+
+def test_explains_when_totals_cannot_follow(client):
+    # the original subtotal does not add up (a discount line that isn't a line item)
+    _doc, _job_, base = _job(client, make_weight_invoice(discount=10), "kg4.pdf")
+    fields = client.get(f"{base}/fields").json()
+    price = next(f for f in fields if f["field_type"] == "line_item_unit_price" and f["group"] == "line_1")
+    item = client.post(f"{base}/changes/field", json={"field_id": price["id"], "new_value": "€ 2,65"}).json()
+    auto = {c["field_type"] for c in item["changes"] if c.get("auto") == "totals"}
+    assert auto == {"line_item_amount"}  # the line still follows, the subtotal doesn't
+    notes = client.get(f"{base}/calculation").json()["notes"]
+    assert any("is not the sum of the 3 line amounts" in n for n in notes), notes
 
 
 def test_company_columns_are_remembered(client):

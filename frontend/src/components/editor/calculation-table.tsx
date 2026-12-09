@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 export function CalculationTable({
   rows,
   outdated = [],
+  notes = [],
   layout = "list",
   csv,
   className,
@@ -23,13 +24,14 @@ export function CalculationTable({
 }: {
   rows: CalculationRow[];
   outdated?: TotalsProposal[];
+  notes?: string[];
   layout?: "list" | "table";
   /** with a path the server builds the CSV; without, it is built here from the rows */
   csv?: { path?: string; filename: string };
   className?: string;
   title?: string | null;
 }) {
-  if (!rows.length && !outdated.length) return null;
+  if (!rows.length && !outdated.length && !notes.length) return null;
   return (
     <section className={cn("space-y-2", className)} aria-label="Calculation record">
       {(title || csv) && (
@@ -43,6 +45,7 @@ export function CalculationTable({
         </div>
       )}
       {layout === "table" ? <WideTable rows={rows} /> : <Chain rows={rows} />}
+      {notes.length > 0 && <CalcNotes notes={notes} />}
       {outdated.length > 0 && (
         <div className="rounded-lg border border-dashed border-highlight bg-highlight/10 px-3 py-2 text-xs">
           <p className="font-medium">Not updated yet</p>
@@ -155,5 +158,19 @@ export function AuditCalculation({ details, filename }: { details: Record<string
       </summary>
       <CalculationTable className="mt-2 max-w-xl" rows={rows} title={null} csv={{ filename }} />
     </details>
+  );
+}
+
+/** Why some figures did not follow from the edits (shown so a silent "nothing happened" never occurs). */
+export function CalcNotes({ notes, className }: { notes: string[]; className?: string }) {
+  if (!notes.length) return null;
+  return (
+    <div className={cn("rounded-lg border border-warning/50 bg-warning/10 px-3 py-2 text-xs", className)} role="status">
+      <p className="font-medium">Not recalculated automatically</p>
+      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
+        {notes.map((n) => <li key={n}>{n}</li>)}
+      </ul>
+      <p className="mt-1 text-muted-foreground">Update these figures yourself if needed.</p>
+    </div>
   );
 }

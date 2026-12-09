@@ -460,18 +460,25 @@ def test_totals_are_recalculated_after_line_edit(client):
     fields = client.get(f"{base}/fields").json()
     qty = next(f for f in fields if f["field_type"] == "line_item_quantity" and f["value"] == "4")
     assert client.get(f"{base}/totals").json() == []
-    client.post(f"{base}/changes/field", json={"field_id": qty["id"], "new_value": "6"})
-    sug = {s["field_type"]: s["new"] for s in client.get(f"{base}/totals").json()}
-    # 6 x 75 = 450; subtotal 450 + 200 = 650; VAT 21% = 136.50; total 786.50, in the invoice's own format
-    assert sug == {"line_item_amount": "€ 450.00", "subtotal": "€ 650.00", "vat_amount": "€ 136.50",
-                   "total": "€ 786.50"}
-    item = client.post(f"{base}/changes/totals").json()
-    auto = [c for c in item["changes"] if c.get("auto") == "totals"]
-    assert len(auto) == 4 and all(c["status"] == "pending" for c in auto)
+    item = client.post(f"{base}/changes/field", json={"field_id": qty["id"], "new_value": "6"}).json()
+    # 6 x 75 = 450; subtotal 450 + 200 = 650; VAT 21% = 136.50; total 786.50, in the invoice's own format,
+    # added straight away so the live preview shows them
+    auto = {c["field_type"]: c for c in item["changes"] if c.get("auto") == "totals"}
+    assert {k: c["new_text"] for k, c in auto.items()} == {
+        "line_item_amount": "€ 450.00", "subtotal": "€ 650.00", "vat_amount": "€ 136.50", "total": "€ 786.50"}
+    assert all(c["status"] == "pending" for c in auto.values())
     assert client.get(f"{base}/totals").json() == []  # nothing left to suggest
     client.post(f"{base}/changes/decide", json={"status": "approved"})
     text = pymupdf.open(stream=client.get(f"{base}/preview").content, filetype="pdf")[0].get_text()
     assert "€ 786.50" in text and "€ 450.00" in text
+    # approving keeps them; editing the quantity again recalculates and asks for review again
+    qty_change = next(c for c in client.get(f"{base}/calculation").json()["rows"] if c["by"] == "you")
+    item = client.patch(f"{base}/changes/{qty_change['change_id']}", json={"new_text": "5"}).json()
+    auto = {c["field_type"]: c for c in item["changes"] if c.get("auto") == "totals"}
+    assert auto["total"]["new_text"] == "€ 695.75" and auto["total"]["status"] == "pending"
+    # removing the edit removes the figures that followed from it
+    item = client.delete(f"{base}/changes/{qty_change['change_id']}").json()
+    assert not [c for c in item["changes"] if c.get("auto") == "totals"]
 
 
 def test_insert_whiteout_stamp_image_and_style(client):

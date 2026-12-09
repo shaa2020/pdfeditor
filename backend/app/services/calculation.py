@@ -61,7 +61,7 @@ def mapped_value(value: str, old: str, new: str) -> str | None:
     return " ".join(out)
 
 
-def _overlaps(rect: list[float], other: list[float]) -> bool:
+def overlaps(rect: list[float], other: list[float]) -> bool:
     return rect[0] < other[2] and rect[2] > other[0] and rect[1] < other[3] and rect[3] > other[1]
 
 
@@ -85,7 +85,7 @@ def effective_values(fields: list[dict[str, Any]], changes: list[dict[str, Any]]
             targets = [fid]
         elif c.get("rect"):
             targets = [i for i, f in by_id.items() if f.get("page") == c.get("page") and f.get("rect")
-                       and _overlaps(f["rect"], c["rect"])]
+                       and overlaps(f["rect"], c["rect"])]
         else:
             targets = []
         for t in targets:
@@ -104,9 +104,9 @@ def manual_values(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) -
             if v["change"].get("auto") != "totals"}
 
 
-def suggest(fields: list[dict[str, Any]], changes: list[dict[str, Any]]):
+def suggest(fields: list[dict[str, Any]], changes: list[dict[str, Any]], notes: list[str] | None = None):
     """Totals proposals based on everything the user changed, page edits included."""
-    return propose_totals(fields, changes, manual=manual_values(fields, changes))
+    return propose_totals(fields, changes, manual=manual_values(fields, changes), notes=notes)
 
 
 def line_label(field: dict[str, Any], groups: dict[str, dict[str, dict[str, Any]]]) -> str:

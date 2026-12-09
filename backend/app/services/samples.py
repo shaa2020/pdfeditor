@@ -103,6 +103,7 @@ def make_weight_invoice(
     lines: list[tuple[str, float, float, int]] | None = None,
     vat_rate: float = 9.0,
     headers: tuple[str, str, str, str] = ("Omschrijving", "Gewicht (kg)", "Prijs per kg", "Bedrag"),
+    discount: float = 0.0,
 ) -> bytes:
     """A Dutch invoice priced by weight: description | kg | price per kg | amount.
 
@@ -144,6 +145,7 @@ def make_weight_invoice(
         _right(page, 555, y, f"€ {_nl(amount)}")
         y += 16
     page.draw_line((40, y), (555, y), color=(0.6, 0.6, 0.6))
+    subtotal -= discount  # a discount taken off without its own line item
     vat = round(subtotal * vat_rate / 100, 2)
     y += 18
     t(390, y, "Subtotaal", 10)

@@ -96,11 +96,14 @@ def _best(fields: list[dict[str, Any]], ftype: str) -> dict[str, Any] | None:
 
 
 def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
-                   manual: dict[str, str] | None = None) -> list[Proposal]:
+                   manual: dict[str, str] | None = None, notes: list[str] | None = None) -> list[Proposal]:
     """fields: {id, field_type, label, value, group, confidence, rect}; changes: the item's change list.
 
     manual: {field id: value} the user typed; by default taken from changes with a field id.
+    notes: when given, gets a plain explanation for every figure that should follow from the
+    edits but is not recalculated (for example because the original did not add up).
     """
+    notes = notes if notes is not None else []
     by_id = {str(f["id"]): f for f in fields}
     hint = money_hint(fields)
     if manual is None:
@@ -141,16 +144,25 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
         if f.get("group"):
             groups.setdefault(f["group"], {})[f["field_type"]] = f
     line_amounts = []
-    for g in groups.values():
+    for name, g in groups.items():
         q, p, a = g.get("line_item_quantity"), g.get("line_item_unit_price"), g.get("line_item_amount")
         if a:
             line_amounts.append(a)
+        touched = any(x and str(x["id"]) in edited for x in (q, p))
+        row = f"Line {name.split('_')[-1]}"
         if not (q and p and a):
+            if touched:
+                missing = [n for n, x in (("quantity", q), ("price", p), ("amount", a)) if not x]
+                notes.append(f"{row}: no {' or '.join(missing)} column was recognised, so its amount can't be "
+                             "recalculated. Use “Set the columns” in the Fields tab.")
             continue
         qi, pi, ai = (parse(by_id[str(x["id"])]["value"]) for x in (q, p, a))
         if None in (qi, pi, ai) or abs(qi * pi - ai) > TOLERANCE:  # original row isn't qty x price
+            if touched:
+                notes.append(f"{row}: on the original, {by_id[str(q['id'])]['value']} × {by_id[str(p['id'])]['value']}"
+                             f" is not {by_id[str(a['id'])]['value']}, so the line amount isn't recalculated.")
             continue
-        if str(q["id"]) in edited or str(p["id"]) in edited:
+        if touched:
             qv, pv = amount(str(q["id"])), amount(str(p["id"]))
             if qv is not None and pv is not None:
                 propose(a, (qv * pv).quantize(CENT, rounding=ROUND_HALF_UP),
@@ -160,13 +172,21 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
     pct_f = _best(fields, "vat_percentage")
 
     # 2. subtotal = sum of line amounts
-    if subtotal_f and line_amounts and any(str(a["id"]) in edited for a in line_amounts):
+    lines_edited = line_amounts and any(str(a["id"]) in edited for a in line_amounts)
+    if lines_edited and not subtotal_f:
+        notes.append("No subtotal was recognised, so the totals can't be recalculated from the lines.")
+    if subtotal_f and lines_edited:
         originals = [amount(str(a["id"]), original=True) for a in line_amounts]
         sub_orig = amount(str(subtotal_f["id"]), original=True)
         if None not in originals and sub_orig is not None and abs(sum(originals) - sub_orig) <= TOLERANCE:
             values = [amount(str(a["id"])) for a in line_amounts]
             if None not in values:
                 propose(subtotal_f, sum(values), f"Sum of {len(values)} line amounts", "Sum of the line amounts")
+        elif None not in originals:
+            notes.append(f"On the original, the subtotal {by_id[str(subtotal_f['id'])]['value']} is not the sum of "
+                         f"the {len(originals)} line amounts ({format_like(by_id[str(subtotal_f['id'])]['value'], sum(originals), hint)})"
+                         " — there may be a discount, extra charge or a line that wasn't recognised — so the subtotal"
+                         " isn't recalculated.")
 
     # 3. VAT amount = subtotal x VAT rate
     base_f = subtotal_f
@@ -176,8 +196,15 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
         if pct_o is None and sub_o:
             pct_o = (vat_o / sub_o * 100).quantize(Decimal("0.1")) if vat_o is not None else None
         pct_now = parse_percentage(effective[str(pct_f["id"])]) if pct_f else pct_o
-        consistent = None not in (sub_o, vat_o, pct_o) and abs(sub_o * pct_o / 100 - vat_o) <= TOLERANCE
-        if consistent and pct_now is not None and (str(base_f["id"]) in edited or (pct_f and str(pct_f["id"]) in edited)):
+        # VAT worked out per line and then added up can be a few cents off the VAT on the subtotal
+        vat_tolerance = TOLERANCE + Decimal("0.005") * max(len(line_amounts), 1)
+        consistent = None not in (sub_o, vat_o, pct_o) and abs(sub_o * pct_o / 100 - vat_o) <= vat_tolerance
+        vat_trigger = str(base_f["id"]) in edited or (pct_f and str(pct_f["id"]) in edited)
+        if vat_trigger and not consistent and None not in (sub_o, vat_o):
+            notes.append(f"On the original, the VAT {by_id[str(vat_f['id'])]['value']} is not "
+                         f"{_pct(pct_o, hint) if pct_o is not None else 'the VAT rate'} of the subtotal"
+                         " (several VAT rates?), so the VAT isn't recalculated.")
+        if consistent and pct_now is not None and vat_trigger:
             sub_now = amount(str(base_f["id"]))
             if sub_now is not None:
                 propose(vat_f, (sub_now * pct_now / 100).quantize(CENT, rounding=ROUND_HALF_UP),
@@ -188,6 +215,9 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
         sub_o, tot_o = amount(str(subtotal_f["id"]), True), amount(str(total_f["id"]), True)
         vat_o = amount(str(vat_f["id"]), True) if vat_f else Decimal(0)
         changed = str(subtotal_f["id"]) in edited or (vat_f and str(vat_f["id"]) in edited)
+        if changed and None not in (sub_o, tot_o, vat_o) and abs(sub_o + vat_o - tot_o) > TOLERANCE:
+            notes.append(f"On the original, the total {by_id[str(total_f['id'])]['value']} is not subtotal + VAT, "
+                         "so the total isn't recalculated.")
         if changed and None not in (sub_o, tot_o, vat_o) and abs(sub_o + vat_o - tot_o) <= TOLERANCE:
             sub_now = amount(str(subtotal_f["id"]))
             vat_now = amount(str(vat_f["id"])) if vat_f else Decimal(0)
@@ -198,6 +228,8 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
                 else:
                     propose(total_f, sub_now, f"Equal to the subtotal {shown(str(subtotal_f['id']))}",
                             "Equal to the subtotal")
+    if (subtotal_f and str(subtotal_f["id"]) in edited or vat_f and str(vat_f["id"]) in edited) and not total_f:
+        notes.append("No total was recognised, so it can't be recalculated.")
     return list(proposals.values())
 
 

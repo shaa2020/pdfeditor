@@ -119,7 +119,7 @@ def change_for_field(field_match: dict[str, Any], new_value: str, field_type: st
     change = pdf_engine.change_from_match(match, new_value, source="field", field_type=field_type)
     if field_type in ("subtotal", "vat_amount", "total", "line_item_amount", "line_item_unit_price",
                       "line_item_quantity", "vat_percentage"):
-        change["warnings"].append("Financial value: verify that related totals are still consistent.")
+        change["warnings"].append("Financial value: the figures that follow from it are recalculated automatically. Check them in the Changes tab.")
         change["needs_review"] = True
     return change
 

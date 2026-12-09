@@ -15,7 +15,7 @@ import { ErrorBox, Notice, StatusBadge, ValidationList } from "@/components/comm
 import { ChangeDetail, ChangeList, DecisionBar, changeTitle } from "@/components/editor/change-panels";
 import { InlineEditor, ShortcutsDialog, SignatureDialog, StyleControls, downscaleImage, intToHex } from "@/components/editor/page-tools";
 import { changeTone, changesKey, itemApi } from "@/components/editor/item-actions";
-import { CalculationTable } from "@/components/editor/calculation-table";
+import { CalcNotes, CalculationTable } from "@/components/editor/calculation-table";
 import { TableColumnsDialog } from "@/components/editor/table-columns-dialog";
 import { ApprovalBanner, InvoiceChecks, SendForApprovalHint, checkCounts, useItemChecks } from "@/components/editor/review-panels";
 import { PageCompare, type CompareMode } from "@/components/pdf/page-compare";
@@ -841,6 +841,7 @@ export default function SingleEditorPage() {
               </div>
             </div>
           )}
+          {!locked && (calc?.notes?.length ?? 0) > 0 && <CalcNotes notes={calc!.notes!} />}
           {showThumbs && <PageThumbnails orientation="horizontal" className="lg:hidden" pdf={originalPdf} page={page} onPage={setPage} marks={marks} />}
           <div className="flex gap-3">
             {showThumbs && <PageThumbnails className={cn("hidden w-[100px] shrink-0 lg:block", paneHeight)} pdf={originalPdf} page={page} onPage={setPage} marks={marks} />}
@@ -966,7 +967,7 @@ export default function SingleEditorPage() {
                     onRejectAll={() => run(() => ia!.decide("rejected", { change_ids: changes.filter((c) => c.status === "pending").map((c) => c.id) }))}
                   />
                 )}
-                {calc && calc.rows.length > 0 && <CalculationTable rows={calc.rows} title={locked ? "Calculation" : "Calculation so far"} />}
+                {calc && (calc.rows.length > 0 || (!locked && (calc.notes?.length ?? 0) > 0)) && <CalculationTable rows={calc.rows} notes={locked ? [] : calc.notes} title={locked ? "Calculation" : "Calculation so far"} />}
                 <ChangeList changes={changes} activeId={activeChange?.id} readOnly={locked} secondApproval={!!approval?.enabled && !approval?.paused_reason} onSelect={(c) => { setSelection({ kind: "change", id: c.id }); setPage(c.page); }} onDecide={(c, s) => run(() => ia!.update(c.id, { status: s }))} />
               </TabsContent>
             </div>
@@ -1126,7 +1127,7 @@ function FieldEditor({ field, existing, onSubmit, disabled }: { field: DetectedF
         <Label htmlFor="replacement" className="text-xs text-muted-foreground">Replacement value</Label>
         <Input id="replacement" value={value} onChange={(e) => setValue(e.target.value)} autoFocus disabled={disabled} />
       </div>
-      {financial && <Notice variant="warning">This is a financial value. After you add the change, DocuFlow offers to update the line amount, subtotal, VAT and total, and shows how each figure follows in the Changes tab.</Notice>}
+      {financial && <Notice variant="warning">This is a financial value. When you add the change, the line amount, subtotal, VAT and total are recalculated automatically and shown in the live preview. The Changes tab shows how each figure follows.</Notice>}
       {field.confidence < 0.7 && <Notice variant="warning">This field was detected with low confidence. Verify that the highlighted text is the correct value.</Notice>}
       <Button type="submit" className="w-full" loading={busy} disabled={disabled || value === field.value}>{existing ? "Update change" : "Add change"}</Button>
     </form>

@@ -99,6 +99,47 @@ def _save_changes(item: EditingJobItem, changes: list) -> None:
         item.status = "ready"
 
 
+def _sync_totals(db: Session, item: EditingJobItem, changes: list) -> list:
+    """Keep the automatic totals in step with the user's edits, so the live preview always shows
+    the recalculated line amounts, subtotal, VAT and total.
+
+    A recalculated figure that keeps its value keeps its status; a new value goes back to pending;
+    figures that no longer follow from any edit are removed. A figure inside text the user edited
+    on the page is left to the user (two changes on one piece of text would collide).
+    """
+    fields = _field_dicts(db, item)
+    proposals = {p.field_id: p for p in calc_service.suggest(fields, changes)}
+    by_id = {f["id"]: f["record"] for f in fields}
+    user_regions = [c for c in changes if c.get("status") != "rejected" and not c.get("field_id")
+                    and (c.get("kind") or "text") == "text" and c.get("rect")]
+    out, kept = [], set()
+    for c in changes:
+        if c.get("auto") != "totals":
+            out.append(c)
+            continue
+        p = proposals.get(c.get("field_id"))
+        if p and p.new == c.get("new_text") and c.get("field_id") not in kept:
+            c.update(calc_reason=p.reason, calc_formula=p.formula, warnings=[f"Calculated automatically: {p.reason}."])
+            out.append(c)
+            kept.add(c["field_id"])
+    for fid, p in proposals.items():
+        if fid in kept:
+            continue
+        rec = by_id[fid]
+        if any(r.get("page") == rec.page and calc_service.overlaps(rec.rect, r["rect"]) for r in user_regions):
+            continue
+        change = editing.change_for_field(rec.match, p.new, rec.field_type)
+        change.update(field_id=fid, field_label=rec.label, auto="totals", needs_review=False,
+                      calc_reason=p.reason, calc_formula=p.formula,
+                      warnings=[f"Calculated automatically: {p.reason}."])
+        out.append(change)
+    return out
+
+
+def _save_and_sync(db: Session, item: EditingJobItem, changes: list) -> None:
+    _save_changes(item, _sync_totals(db, item, changes))
+
+
 # ------------------------------------------------------------------ jobs
 
 
@@ -333,7 +374,7 @@ def add_field_change(job_id: uuid.UUID, item_id: uuid.UUID, body: FieldChangeIn,
     change["field_id"] = str(record.id)
     change["field_label"] = record.label
     changes.append(change)
-    _save_changes(item, changes)
+    _save_and_sync(db, item, changes)
     db.commit()
     return item
 
@@ -351,7 +392,7 @@ def add_region_change(job_id: uuid.UUID, item_id: uuid.UUID, body: RegionChangeI
         change = editing.change_for_region(item, body.page, [x0, y0, x1, y1], body.new_text, body.mode)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    _save_changes(item, (item.changes or []) + [change])
+    _save_and_sync(db, item, (item.changes or []) + [change])
     db.commit()
     return item
 
@@ -394,7 +435,7 @@ def add_find_replace(job_id: uuid.UUID, item_id: uuid.UUID, body: FindReplaceIn,
         if c["status"] == "approved":  # single editor: every change is explicitly approved by the user
             c["status"] = "pending"
         new.append(c)
-    _save_changes(item, existing + new)
+    _save_and_sync(db, item, existing + new)
     db.commit()
     return item
 
@@ -418,7 +459,15 @@ def update_change(job_id: uuid.UUID, item_id: uuid.UUID, change_id: str, body: C
         change["font_size"] = None
     if body.status:
         change["decided"] = True
-    _save_changes(item, changes)
+    if body.new_text is not None and change.get("auto") == "totals":
+        # the user typed over a calculated figure: from now on it is their own edit
+        for k in ("auto", "calc_reason", "calc_formula"):
+            change.pop(k, None)
+        change["warnings"] = []
+    if body.new_text is not None or body.status:
+        _save_and_sync(db, item, changes)
+    else:
+        _save_changes(item, changes)
     db.commit()
     return item
 
@@ -429,7 +478,7 @@ def delete_change(job_id: uuid.UUID, item_id: uuid.UUID, change_id: str, db: Ses
     job = get_job_or_404(db, job_id)
     item = get_item_or_404(db, job, item_id)
     _editable(item)
-    _save_changes(item, [c for c in item.changes or [] if c["id"] != change_id])
+    _save_and_sync(db, item, [c for c in item.changes or [] if c["id"] != change_id])
     db.commit()
     return item
 
@@ -448,7 +497,7 @@ def decide_changes(job_id: uuid.UUID, item_id: uuid.UUID, body: BulkDecisionIn, 
             continue
         c["status"] = body.status
         c["decided"] = True
-    _save_changes(item, changes)
+    _save_and_sync(db, item, changes)
     db.commit()
     return item
 
@@ -573,7 +622,10 @@ def item_calculation(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depend
     for f in fields:
         f.pop("record", None)
     changes = item.changes or []
-    return {"rows": calc_service.build_record(fields, changes), "outdated": calc_service.outdated(fields, changes)}
+    notes: list[str] = []
+    calc_service.suggest(fields, changes, notes)
+    return {"rows": calc_service.build_record(fields, changes), "outdated": calc_service.outdated(fields, changes),
+            "notes": list(dict.fromkeys(notes))}
 
 
 @router.post("/{job_id}/items/{item_id}/changes/totals", response_model=JobItemOut)

@@ -126,6 +126,8 @@ export interface CalculationRow {
 export interface ItemCalculation {
   rows: CalculationRow[];
   outdated: TotalsProposal[];
+  /** why figures that should follow from the edits are not recalculated */
+  notes?: string[];
 }
 
 export type ColumnRole = "description" | "quantity" | "unit_price" | "amount" | "vat_rate" | "ignore";
