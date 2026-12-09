@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { ArrowLeft, Calculator, CheckCircle2, ChevronDown, Columns2, Columns3, GitCompareArrows, Send, ShieldAlert, ShieldCheck, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, ImagePlus, Keyboard, Maximize2, Minimize2, MoveHorizontal, PenLine, Redo2, Square, Stamp, Undo2, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type, X } from "lucide-react";
+import { ArrowLeft, Calculator, ListPlus, CheckCircle2, ChevronDown, Columns2, Columns3, GitCompareArrows, Send, ShieldAlert, ShieldCheck, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, ImagePlus, Keyboard, Maximize2, Minimize2, MoveHorizontal, PenLine, Redo2, Square, Stamp, Undo2, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type, X } from "lucide-react";
 import { api, download, fileUrl } from "@/lib/api";
 import { isStaleAnalysis } from "@/lib/format";
 import { driveOcr } from "@/lib/ocr";
@@ -17,6 +17,7 @@ import { InlineEditor, ShortcutsDialog, SignatureDialog, StyleControls, downscal
 import { changeTone, changesKey, itemApi } from "@/components/editor/item-actions";
 import { CalcNotes, CalculationTable } from "@/components/editor/calculation-table";
 import { TableColumnsDialog } from "@/components/editor/table-columns-dialog";
+import { AddLineDialog } from "@/components/editor/add-line-dialog";
 import { InvoiceCalculator, PickBanner, type PickTarget, type Picked } from "@/components/editor/invoice-calculator";
 import { ApprovalBanner, InvoiceChecks, SendForApprovalHint, checkCounts, useItemChecks } from "@/components/editor/review-panels";
 import { PageCompare, type CompareMode } from "@/components/pdf/page-compare";
@@ -98,6 +99,7 @@ export default function SingleEditorPage() {
   const [calc, setCalc] = useState<ItemCalculation | null>(null);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [calcOpen, setCalcOpen] = useState(false);
+  const [addLineOpen, setAddLineOpen] = useState(false);
   const [calcPick, setCalcPick] = useState<PickTarget | null>(null);
   const [calcPicked, setCalcPicked] = useState<Picked | null>(null);
   const [totalsDismissed, setTotalsDismissed] = useState("");
@@ -112,6 +114,7 @@ export default function SingleEditorPage() {
   const item: JobItem | undefined = job?.items[0];
   const ia = useMemo(() => (job && item ? itemApi(job.id, item.id) : null), [job, item]);
   const changes = useMemo(() => item?.changes ?? [], [item]);
+  const hasLines = useMemo(() => fields.some((f) => f.group && (f.field_type === "line_item_amount" || f.field_type === "line_item_unit_price")), [fields]);
   const key = useMemo(() => changesKey(changes), [changes]);
   const completed = job?.status === "completed";
   const awaiting = job?.status === "awaiting_approval";
@@ -220,7 +223,7 @@ export default function SingleEditorPage() {
     if (fresh.length) toast.success(`Recalculated: ${fresh.map((c) => `${c.field_label ?? "figure"} ${c.new_text}`).join(", ")}`, { duration: 6000 });
   }, [autoKey, item, changes]);
   // any text edit can change a figure (edits on the page too), so the record follows all of them
-  const calcKey = changes.filter((c) => (c.kind ?? "text") === "text").map((c) => `${c.id}:${c.new_text}:${c.status}`).join("|");
+  const calcKey = changes.filter((c) => (c.kind ?? "text") === "text" || c.kind === "add_line").map((c) => `${c.id}:${c.new_text}:${c.status}`).join("|");
   useEffect(() => {
     if (!ia || !calcKey) {
       setProposals([]);
@@ -629,6 +632,11 @@ export default function SingleEditorPage() {
           <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" onClick={() => setCalcOpen(true)} disabled={!ia} title="Invoice calculator: change any figure, totals follow">
             <Calculator /> <span className="hidden sm:inline">Calculator</span>
           </Button>
+          {hasLines && (
+            <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" onClick={() => setAddLineOpen(true)} disabled={!ia} title="Add a line under the invoice lines; the totals follow">
+              <ListPlus /> <span className="hidden sm:inline">Add line</span>
+            </Button>
+          )}
         </>
       )}
       {canSelect && (
@@ -848,6 +856,10 @@ export default function SingleEditorPage() {
       <input ref={imageInput} type="file" accept="image/png,image/jpeg" className="hidden" onChange={(e) => { onImageFile(e.target.files?.[0]); e.target.value = ""; }} />
       <SignatureDialog open={signatureOpen} onOpenChange={setSignatureOpen} onDone={onSignature} />
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      {ia && !locked && (
+        <AddLineDialog open={addLineOpen} onOpenChange={setAddLineOpen} ia={ia}
+          onAdded={(it) => { updateItem(it); toast.success("Line added for review. The totals were updated"); setTab("changes"); }} />
+      )}
       {ia && !locked && (
         <InvoiceCalculator open={calcOpen} hidden={!!calcPick} ia={ia} run={(fn) => run(fn)} picked={calcPicked}
           onClose={() => { setCalcOpen(false); setCalcPick(null); setCalcPicked(null); }}

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Calculator, Check, CheckCheck, Eraser, Image as ImageIcon, RotateCcw, Stamp, Square, Trash2, Type, UserCheck, X } from "lucide-react";
+import { AlertTriangle, Calculator, Check, CheckCheck, Eraser, Image as ImageIcon, ListPlus, RotateCcw, Stamp, Square, Trash2, Type, UserCheck, X } from "lucide-react";
 import type { Change, ChangeResult, JobItem, StampColor, StyleOverride } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,9 +14,16 @@ import { StyleControls } from "./page-tools";
 
 const SOURCE_LABEL: Record<string, string> = {
   field: "Field", rule: "Rule", manual: "Selected text", find_replace: "Find & replace", insert: "Added text",
-  whiteout: "White-out", stamp: "Stamp", image: "Image",
+  whiteout: "White-out", stamp: "Stamp", image: "Image", add_line: "New line",
 };
-const isGraphic = (c: Change) => !!c.kind && c.kind !== "text";
+const isGraphic = (c: Change) => !!c.kind && c.kind !== "text" && c.kind !== "add_line";
+const isAddedLine = (c: Change) => c.kind === "add_line";
+const lineSummary = (c: Change) => {
+  const v = c.line_values;
+  if (!v) return c.new_text;
+  const calc = v.quantity && v.unit_price ? `${v.quantity} × ${v.unit_price} = ` : "";
+  return `${v.description} · ${calc}${v.amount}`;
+};
 export const changeTitle = (c: Change) => c.field_label ?? SOURCE_LABEL[c.source] ?? "Change";
 
 function KindIcon({ change }: { change: Change }) {
@@ -24,6 +31,7 @@ function KindIcon({ change }: { change: Change }) {
   if (change.kind === "image") return <ImageIcon className={cls} />;
   if (change.kind === "stamp") return <Stamp className={cls} />;
   if (change.kind === "whiteout") return <Square className={cls} />;
+  if (change.kind === "add_line") return <ListPlus className={cls} />;
   if (change.auto === "totals") return <Calculator className={cls} />;
   if (change.source === "insert") return <Type className={cls} />;
   return null;
@@ -81,7 +89,9 @@ export function ChangeList({
                     <ChangeStatusBadge change={c} />
                   </span>
                 </div>
-                {isGraphic(c) ? (
+                {isAddedLine(c) ? (
+                  <span className="max-w-full truncate rounded bg-success/12 px-1 text-success">+ {lineSummary(c)}</span>
+                ) : isGraphic(c) ? (
                   <div className="text-muted-foreground">{c.kind === "whiteout" ? "Area covered" : c.kind === "stamp" ? `“${c.new_text}”` : c.cover ? "Replaces what is underneath" : "Placed on top"}</div>
                 ) : c.source === "insert" ? (
                   <span className="max-w-full truncate rounded bg-success/12 px-1 text-success">+ {c.new_text}</span>
@@ -156,7 +166,17 @@ export function ChangeDetail({
           {" "}Use <b>Move</b> below to nudge it.
         </p>
       )}
-      {!isGraphic(change) && (<>
+      {isAddedLine(change) && (
+        <div className="space-y-2">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md border bg-muted/40 px-3 py-2 text-sm">
+            {([["Description", "description"], ["Quantity", "quantity"], ["Price", "unit_price"], ["Amount", "amount"]] as const)
+              .filter(([, k]) => change.line_values?.[k])
+              .map(([label, k]) => (<div key={k} className="contents"><dt className="text-muted-foreground">{label}</dt><dd className="font-medium">{change.line_values?.[k]}</dd></div>))}
+          </dl>
+          <p className="text-xs text-muted-foreground">Written under the last line in the same font and columns; the content below moves down. To change it, delete it and add the line again.</p>
+        </div>
+      )}
+      {!isGraphic(change) && !isAddedLine(change) && (<>
       {change.source !== "insert" && <div className="space-y-1.5">
         <Label className="text-xs text-muted-foreground">Original value</Label>
         <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm break-words whitespace-pre-wrap">{change.original_text || <span className="text-muted-foreground">(empty area)</span>}</div>
@@ -229,7 +249,7 @@ export function ChangeDetail({
 
       {!readOnly && (
         <>
-          <details className="rounded-lg border p-3 text-sm">
+          {!isAddedLine(change) && <details className="rounded-lg border p-3 text-sm">
             <summary className="cursor-pointer text-xs font-medium">{isGraphic(change) ? "Move" : "Adjust position"}</summary>
             <div className="mt-3 grid grid-cols-2 gap-2">
               {!isGraphic(change) && (<>
@@ -254,7 +274,7 @@ export function ChangeDetail({
               <NumberField label="Move right (pt)" value={change.dx} step={0.5} onCommit={(v) => run(() => ia.update(change.id, { dx: v }))} />
               <NumberField label="Move down (pt)" value={change.dy} step={0.5} onCommit={(v) => run(() => ia.update(change.id, { dy: v }))} />
             </div>
-          </details>
+          </details>}
           <div className="flex flex-wrap gap-2">
             {change.status !== "approved" && (
               <Button size="sm" variant="success" loading={busy} onClick={() => run(() => ia.update(change.id, { status: "approved" }))}><Check /> Approve</Button>

@@ -235,9 +235,11 @@ export interface Change {
   dy: number;
   style: { font: string; size: number; color: number; flags: number };
   context: string;
-  source: "field" | "rule" | "manual" | "find_replace" | "insert" | "whiteout" | "stamp" | "image";
+  source: "field" | "rule" | "manual" | "find_replace" | "insert" | "whiteout" | "stamp" | "image" | "add_line";
   /** text (default), or a graphic: white-out box, image (logo/signature) or stamp */
-  kind?: "text" | "whiteout" | "image" | "stamp";
+  kind?: "text" | "whiteout" | "image" | "stamp" | "add_line";
+  /** for a line added under the invoice table */
+  line_values?: { description: string; quantity: string; unit_price: string; amount: string };
   style_override?: StyleOverride | null;
   /** "totals" for figures calculated by the totals helper */
   auto?: string;
@@ -482,3 +484,7 @@ export interface TextLine {
   source: "text" | "ocr";
   confidence: number | null;
 }
+
+export type LineInfo =
+  | { available: false }
+  | { available: true; rows: number; columns: string[]; example: { description: string; quantity: string; unit_price: string; amount: string } };

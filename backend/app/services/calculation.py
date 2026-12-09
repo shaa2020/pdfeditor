@@ -19,6 +19,7 @@ import csv
 import difflib
 import io
 import re
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from app.services.totals import format_like, money_hint, propose_totals
@@ -231,6 +232,18 @@ def build_record(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) ->
             "status": c.get("status", "pending"),
             "change_id": c.get("id"),
         })
+    for c in changes or []:
+        if c.get("kind") != "add_line" or c.get("status") == "rejected":
+            continue
+        v = c.get("line_values") or {}
+        how = f"{v.get('quantity')} × {v.get('unit_price')}" if v.get("quantity") and v.get("unit_price") else ""
+        rows.append({
+            "field_id": c.get("id"), "field_type": "line_item_amount",
+            "label": f"New line: {v.get('description', '')}".strip(), "line": 10_000,
+            "old": "", "new": v.get("amount", ""), "difference": f"+{v.get('amount', '')}", "by": "you",
+            "why": f"Line added by you{f' ({how})' if how else ''}", "formula": None,
+            "status": c.get("status", "pending"), "change_id": c.get("id"),
+        })
     rows.sort(key=lambda r: (r["by"] != "you", ORDER[r["field_type"]] if r["by"] != "you" else 0,
                              r["line"] is None, r["line"] or 0, ORDER[r["field_type"]]))
     return rows
@@ -265,3 +278,98 @@ def in_original_format(field_type: str, original: str, typed: str) -> str:
     digits = re.sub(r"[^\d.,]", "", original)
     value = parse_amount(typed, decimal_separator(digits) or ("," if "," in digits else "."))
     return typed if value is None else format_like(original, value)
+
+
+# ------------------------------------------------------------------ new invoice lines
+
+LINE_COLS = (("description", "line_item_description"), ("quantity", "line_item_quantity"),
+             ("unit_price", "line_item_unit_price"), ("amount", "line_item_amount"))
+
+
+def line_table(fields: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The invoice's line items, for adding a line: its rows and the last row (the model for a new one)."""
+    groups: dict[str, dict[str, dict[str, Any]]] = {}
+    for f in fields:
+        if f.get("group") and f["field_type"] in dict((t, c) for c, t in LINE_COLS):
+            groups.setdefault(f["group"], {})[f["field_type"]] = f
+    rows = [g for g in groups.values() if "line_item_amount" in g or "line_item_unit_price" in g]
+    if not rows:
+        return None
+    top = lambda g: min(f["rect"][1] for f in g.values())  # noqa: E731
+    rows.sort(key=lambda g: (next(iter(g.values()))["page"], top(g)))
+    return {"rows": rows, "last": rows[-1], "page": next(iter(rows[-1].values()))["page"]}
+
+
+def add_line_change(fields: list[dict[str, Any]], changes: list[dict[str, Any]], description: str,
+                    quantity: str = "", unit_price: str = "", amount: str = "") -> dict[str, Any]:
+    """A change that adds a line under the invoice's last line, written like that line.
+
+    Numbers typed bare take the format of the column ("25" -> "€25,00 /kg"); with quantity and price
+    the amount is quantity x price. Raises ValueError when the invoice has no line items.
+    """
+    from app.services import pdf_engine
+
+    table = line_table(fields)
+    if table is None:
+        raise ValueError("No invoice lines were recognised on this document, so a line can't be added under them.")
+    last, rows = table["last"], table["rows"]
+    hint = money_hint(fields)
+    ref = {col: last.get(ft) for col, ft in LINE_COLS}
+    vals = {"description": description.strip(), "quantity": quantity.strip(), "unit_price": unit_price.strip(),
+            "amount": amount.strip()}
+    for col, ft in LINE_COLS[1:]:
+        if vals[col] and ref[col]:
+            model = ref[col]["value"]
+            if _BARE.match(vals[col]) and _BARE.match(model):  # "10" under "9,82" -> "10,00"
+                typed = parse_amount(vals[col], hint)
+                vals[col] = format_like(model, typed, hint) if typed is not None else vals[col]
+            else:
+                vals[col] = in_original_format(ft, model, vals[col])
+    q, p = parse_amount(vals["quantity"], hint), parse_amount(vals["unit_price"], hint)
+    if not vals["amount"]:
+        if q is None or p is None:
+            raise ValueError("Enter the quantity and the price, or the amount.")
+        model = ref["amount"]["value"] if ref["amount"] else (ref["unit_price"] or {}).get("value", "0.00")
+        vals["amount"] = format_like(model, (q * p).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), hint)
+    if parse_amount(vals["amount"], hint) is None:
+        raise ValueError("The amount is not a number.")
+    if not vals["description"]:
+        raise ValueError("Enter a description for the new line.")
+
+    def top(g: dict[str, dict[str, Any]]) -> float:
+        return min(f["rect"][1] for f in g.values())
+
+    def bottom(g: dict[str, dict[str, Any]]) -> float:
+        return max(f["rect"][3] for f in g.values())
+
+    height = bottom(last) - top(last)
+    pitch = top(last) - top(rows[-2]) if len(rows) > 1 else 0
+    if not height * 1.05 <= pitch <= height * 3:
+        pitch = height * 1.45
+    cut = bottom(last) + max(0.5, (pitch - height) / 2)
+    cells = []
+    for col, _ft in LINE_COLS:
+        f = ref[col]
+        if f is None or not vals[col]:
+            continue
+        m = f.get("match") or {}
+        rect = m.get("rect") or f["rect"]
+        cells.append({"column": col, "text": vals[col], "rect": rect, "origin": m.get("origin") or [rect[0], rect[3]],
+                      "style": m.get("style") or {"font": "Helvetica", "size": 10, "color": 0, "flags": 0},
+                      "align": "left" if col == "description" else (m.get("align") if m.get("align") in
+                                                                    ("left", "right", "center") else "right"),
+                      "min_x": m.get("min_x", rect[0] - 40), "max_x": m.get("max_x", rect[2] + 40)})
+    n = sum(1 for c in changes if c.get("kind") == "add_line" and c.get("status") != "rejected")
+    x0 = min(c["rect"][0] for c in cells)
+    x1 = max(c["rect"][2] for c in cells)
+    dy = pitch * (n + 1)
+    return {
+        "id": pdf_engine.new_change_id(), "kind": "add_line", "source": "add_line", "page": table["page"],
+        "rect": [round(x0, 2), round(top(last) + dy, 2), round(x1, 2), round(bottom(last) + dy, 2)],
+        "original_text": "", "new_text": "   ".join(c["text"] for c in cells), "field_label": "New line",
+        "cut_y": round(cut, 2), "pitch": round(pitch, 2), "cells": cells,
+        "line_values": {"description": vals["description"], "quantity": vals["quantity"],
+                        "unit_price": vals["unit_price"], "amount": vals["amount"]},
+        "status": "pending", "needs_review": True, "warnings": [
+            "New line: the content under the table moves down to make room. Check the preview."],
+    }

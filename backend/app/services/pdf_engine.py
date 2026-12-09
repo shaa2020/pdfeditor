@@ -1929,6 +1929,8 @@ def apply_changes(
     The input bytes are never modified. Rejected changes are ignored.
     """
     active = [c for c in changes if c.get("status") != "rejected"]
+    added_lines = [c for c in active if c.get("kind") == "add_line"]
+    active_edits = [c for c in active if c.get("kind") != "add_line"]
     pristine = open_pdf(data)
     work = open_pdf(data)
     resolver = FontResolver(work)
@@ -1951,7 +1953,7 @@ def apply_changes(
         layout_warnings.setdefault(c["id"], []).extend(warns)
         return pieces
 
-    for ch in active:
+    for ch in active_edits:
         if ch.get("kind", "text") in GRAPHIC_KINDS:
             expanded.append(ch)
             continue
@@ -2032,6 +2034,20 @@ def apply_changes(
             r.requires_review = bool(r.error or not r.verified or r.overflow)
         all_results.update(results)
 
+    # new invoice lines go in last: the content under the table moves down to make room
+    if added_lines:
+        moved: list[tuple[int, float, float, float]] = []
+        page_of = {c["id"]: int(c.get("page", 0)) for c in active_edits}
+        page_of.update({e["id"]: int(e.get("page", 0)) for e in expanded})
+        added = _apply_added_lines(work, added_lines, resolver, min_font_scale, moved)
+        # edits written inside the strip that moved are shown where they are now
+        for page_no, y0, y1, shift in moved:
+            for rid, res in all_results.items():
+                r = res.inserted_rect
+                if r and page_of.get(rid) == page_no and r[1] >= y0 - 0.5 and r[3] <= y1 + 0.5:
+                    res.inserted_rect = [r[0], r[1] + shift, r[2], r[3] + shift]
+        all_results.update(added)
+
     out = io.BytesIO()
     work.save(out, garbage=3, deflate=True)
     pristine.close()
@@ -2045,6 +2061,102 @@ def apply_changes(
         res.warnings = layout_warnings.get(c["id"], []) + res.warnings
         ordered.append(res)
     return out.getvalue(), ordered
+
+
+def _content_rows(page: pymupdf.Page) -> list[tuple[float, float]]:
+    """Vertical extents of everything drawn on the page: words and vector shapes (rules, boxes)."""
+    rows = [(w[1], w[3]) for w in page.get_text("words")]
+    for d in page.get_drawings():
+        r = d.get("rect")
+        if r is not None and r.height < page.rect.height * 0.5:  # not a page background
+            rows.append((r.y0, r.y1))
+    return sorted(rows)
+
+
+def _apply_added_lines(doc: pymupdf.Document, lines: list[dict[str, Any]], resolver: "FontResolver",
+                       min_font_scale: float, moved: list[tuple[int, float, float, float]] | None = None,
+                       ) -> dict[str, ChangeResult]:
+    """Insert new invoice lines under the last line of their table.
+
+    Everything from the end of the table down to the next large gap (the totals block) moves down by one
+    row per new line, drawn exactly as before (as a form XObject of that strip); the footer stays put.
+    Each new line copies the font, size, colour and column alignment of the line above it.
+    """
+    results: dict[str, ChangeResult] = {}
+    groups: dict[tuple[int, float], list[dict[str, Any]]] = {}
+    for ch in lines:
+        groups.setdefault((int(ch["page"]), round(float(ch["cut_y"]), 1)), []).append(ch)
+    for (page_no, cut), group in sorted(groups.items(), key=lambda kv: (kv[0][0], -kv[0][1])):
+        if not 0 <= page_no < doc.page_count:
+            for ch in group:
+                results[ch["id"]] = ChangeResult(id=ch["id"], applied=False, error="Page does not exist.")
+            continue
+        page = doc[page_no]
+        pitch = float(group[0]["pitch"])
+        shift = pitch * len(group)
+        height = page.rect.height
+        # the strip that moves: from the cut down to the first gap of more than three rows
+        below = [r for r in _content_rows(page) if r[0] >= cut - 0.5]
+        end = cut
+        for y0, y1 in below:
+            if y0 > end + max(3 * pitch, 30):
+                break
+            end = max(end, y1)
+        nxt = min((y0 for y0, _ in below if y0 > end + 0.5), default=height)
+        if end + shift > min(nxt - 2, height - 8):
+            for ch in group:
+                results[ch["id"]] = ChangeResult(
+                    id=ch["id"], applied=False,
+                    error="There is no room on the page to add a line: the content under the table would run "
+                          "into the text below it.")
+            continue
+        strip = pymupdf.Rect(0, cut, page.rect.width, end + 1)
+        if end > cut:
+            src = pymupdf.open()
+            src.insert_pdf(doc, from_page=page_no, to_page=page_no)
+            sp = src[0]
+            for r in (pymupdf.Rect(0, 0, sp.rect.width, strip.y0), pymupdf.Rect(0, strip.y1, sp.rect.width, height)):
+                if r.height > 0:
+                    sp.add_redact_annot(r, fill=False, cross_out=False)
+            sp.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE,
+                                graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
+                                text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+            page.add_redact_annot(strip, fill=False, cross_out=False)
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE,
+                                  graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
+                                  text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+            page.show_pdf_page(strip + (0, shift, 0, shift), src, 0, clip=strip)
+            src.close()
+            if moved is not None:
+                moved.append((page_no, strip.y0, strip.y1, shift))
+        for idx, ch in enumerate(group):
+            dy = pitch * (idx + 1)
+            inserts = []
+            for n, cell in enumerate(ch.get("cells") or []):
+                if not str(cell.get("text", "")).strip():
+                    continue
+                r = cell["rect"]
+                inserts.append({
+                    "id": f"{ch['id']}-{n}", "kind": "text", "page": page_no, "insert_only": True,
+                    "rect": [r[0], r[1] + dy, r[2], r[3] + dy], "new_text": cell["text"], "original_text": "",
+                    "origin": [cell["origin"][0], cell["origin"][1] + dy], "style": cell["style"],
+                    "align": cell.get("align") or "left", "min_x": cell.get("min_x", r[0] - 50),
+                    "max_x": cell.get("max_x", r[2] + 50), "hscale": 1.0,
+                })
+            sub = _apply_page(doc, page_no, inserts, resolver, False, min_font_scale) if inserts else {}
+            failed = [r for r in sub.values() if not r.applied]
+            rects = [r.inserted_rect for r in sub.values() if r.inserted_rect]
+            res = ChangeResult(id=ch["id"], applied=not failed, mode_used="insert",
+                               inserted_rect=list(_union(rects)) if rects else None,
+                               error=failed[0].error if failed else None)
+            for r in sub.values():
+                res.warnings += [w for w in r.warnings if w not in res.warnings]
+                res.font_used = res.font_used or r.font_used
+                res.font_substituted = res.font_substituted or r.font_substituted
+            if end > cut:
+                res.warnings.append(f"The content under the table moved down {shift:.0f}pt to make room.")
+            results[ch["id"]] = res
+    return results
 
 
 # --------------------------------------------------------------------------------------

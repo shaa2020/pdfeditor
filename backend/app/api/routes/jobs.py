@@ -612,6 +612,42 @@ def _field_dicts(db: Session, item: EditingJobItem) -> list[dict]:
             for r in records]
 
 
+class AddLineIn(BaseModel):
+    description: str = Field(max_length=300)
+    quantity: str = Field(default="", max_length=60)
+    unit_price: str = Field(default="", max_length=60)
+    amount: str = Field(default="", max_length=60)
+
+
+@router.get("/{job_id}/items/{item_id}/lines")
+def line_info(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(get_db),
+              _: User = Depends(get_current_user)):
+    """Whether a line can be added, and the last line's figures as a model for the form."""
+    item = get_item_or_404(db, get_job_or_404(db, job_id), item_id)
+    table = calc_service.line_table(_field_dicts(db, item))
+    if table is None:
+        return {"available": False}
+    last = table["last"]
+    return {"available": True, "rows": len(table["rows"]),
+            "example": {col: (last.get(ft) or {}).get("value", "") for col, ft in calc_service.LINE_COLS},
+            "columns": [col for col, ft in calc_service.LINE_COLS if ft in last]}
+
+
+@router.post("/{job_id}/items/{item_id}/lines", response_model=JobItemOut)
+def add_line(job_id: uuid.UUID, item_id: uuid.UUID, body: AddLineIn, db: Session = Depends(get_db),
+             _: User = Depends(require_role("editor"))):
+    item = _editable_item(db, job_id, item_id)
+    changes = list(item.changes or [])
+    try:
+        change = calc_service.add_line_change(_field_dicts(db, item), changes, body.description,
+                                              body.quantity, body.unit_price, body.amount)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    _save_and_sync(db, item, changes + [change])
+    db.commit()
+    return item
+
+
 @router.get("/{job_id}/items/{item_id}/totals")
 def suggest_totals(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(get_db),
                    _: User = Depends(get_current_user)):

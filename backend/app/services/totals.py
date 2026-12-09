@@ -171,15 +171,23 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
                 propose(a, (qv * pv).quantize(CENT, rounding=ROUND_HALF_UP),
                         f"{shown(str(q['id']))} × {shown(str(p['id']))}", "Quantity × unit price")
 
+    # lines added under the table count in the totals (their figures are new: nothing to compare)
+    added = [c for c in changes if c.get("kind") == "add_line" and c.get("status") != "rejected"]
+    added_amounts = [parse((c.get("line_values") or {}).get("amount")) for c in added]
+    added_amounts = [a for a in added_amounts if a is not None]
+    added_qty = [parse((c.get("line_values") or {}).get("quantity")) for c in added]
+    added_qty = [q for q in added_qty if q is not None]
+
     # 1b. total weight / quantity under the table = sum of the line quantities
     qty_total = _best(fields, "quantity_total")
     quantities = [g["line_item_quantity"] for g in groups.values() if g.get("line_item_quantity")]
-    if qty_total and quantities and any(str(q["id"]) in edited for q in quantities):
+    if qty_total and quantities and (any(str(q["id"]) in edited for q in quantities) or added_qty):
         q_orig = [amount(str(q["id"]), True) for q in quantities]
         t_orig = amount(str(qty_total["id"]), True)
         q_now = [amount(str(q["id"])) for q in quantities]
         if None not in q_orig + q_now and t_orig is not None and abs(sum(q_orig) - t_orig) <= TOLERANCE:
-            propose(qty_total, sum(q_now), f"Sum of {len(q_now)} line quantities", "Sum of the line quantities")
+            propose(qty_total, sum(q_now) + sum(added_qty), f"Sum of {len(q_now) + len(added_qty)} line quantities",
+                    "Sum of the line quantities")
         elif None not in q_orig and t_orig is not None:
             notes.append(f"On the original, the total quantity {by_id[str(qty_total['id'])]['value']} is not the sum "
                          f"of the line quantities ({format_like(by_id[str(qty_total['id'])]['value'], sum(q_orig), hint)}),"
@@ -189,7 +197,7 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
     pct_f = _best(fields, "vat_percentage")
 
     # 2. subtotal = sum of line amounts
-    lines_edited = line_amounts and any(str(a["id"]) in edited for a in line_amounts)
+    lines_edited = line_amounts and (any(str(a["id"]) in edited for a in line_amounts) or bool(added_amounts))
     if lines_edited and not subtotal_f:
         notes.append("No subtotal was recognised, so the totals can't be recalculated from the lines.")
     if subtotal_f and lines_edited:
@@ -198,7 +206,9 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
         if None not in originals and sub_orig is not None and abs(sum(originals) - sub_orig) <= TOLERANCE:
             values = [amount(str(a["id"])) for a in line_amounts]
             if None not in values:
-                propose(subtotal_f, sum(values), f"Sum of {len(values)} line amounts", "Sum of the line amounts")
+                n = len(values) + len(added_amounts)
+                propose(subtotal_f, sum(values) + sum(added_amounts), f"Sum of {n} line amounts",
+                        "Sum of the line amounts")
         elif None not in originals:
             notes.append(f"On the original, the subtotal {by_id[str(subtotal_f['id'])]['value']} is not the sum of "
                          f"the {len(originals)} line amounts ({format_like(by_id[str(subtotal_f['id'])]['value'], sum(originals), hint)})"
