@@ -203,6 +203,18 @@ export default function SingleEditorPage() {
   const undo = () => travel("undo");
   const redo = () => travel("redo");
 
+  // say so whenever figures were recalculated, so it's clear the totals followed the edit
+  const autoSeen = useRef<string | null>(null);
+  const autoKey = changes.filter((c) => c.auto === "totals").map((c) => `${c.field_id}:${c.new_text}`).sort().join("|");
+  useEffect(() => {
+    if (!item) return;
+    const prev = autoSeen.current;
+    autoSeen.current = autoKey;
+    if (prev === null || !autoKey || prev === autoKey) return;
+    const before = new Set(prev.split("|"));
+    const fresh = changes.filter((c) => c.auto === "totals" && !before.has(`${c.field_id}:${c.new_text}`));
+    if (fresh.length) toast.success(`Recalculated: ${fresh.map((c) => `${c.field_label ?? "figure"} ${c.new_text}`).join(", ")}`, { duration: 6000 });
+  }, [autoKey, item, changes]);
   // any text edit can change a figure (edits on the page too), so the record follows all of them
   const calcKey = changes.filter((c) => (c.kind ?? "text") === "text").map((c) => `${c.id}:${c.new_text}:${c.status}`).join("|");
   useEffect(() => {

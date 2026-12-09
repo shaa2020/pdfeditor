@@ -622,7 +622,7 @@ def item_calculation(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depend
     for f in fields:
         f.pop("record", None)
     changes = item.changes or []
-    notes: list[str] = []
+    notes: list[str] = calc_service.unmatched_notes(fields, changes)
     calc_service.suggest(fields, changes, notes)
     return {"rows": calc_service.build_record(fields, changes), "outdated": calc_service.outdated(fields, changes),
             "notes": list(dict.fromkeys(notes))}

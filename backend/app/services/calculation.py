@@ -98,6 +98,36 @@ def effective_values(fields: list[dict[str, Any]], changes: list[dict[str, Any]]
     return out
 
 
+def unmatched_notes(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) -> list[str]:
+    """Explain edits of numbers that don't sit on a recognised figure, so nothing can follow from them."""
+    by_id = {str(f["id"]): f for f in fields}
+    has_lines = any(f.get("group") for f in fields)
+    notes = []
+    for c in changes or []:
+        if c.get("status") == "rejected" or c.get("auto") == "totals" or c.get("kind") not in (None, "text"):
+            continue
+        new, old = c.get("new_text") or "", c.get("original_text") or ""
+        if not any(ch.isdigit() for ch in new + old):
+            continue
+        fid = str(c["field_id"]) if c.get("field_id") else None
+        if fid in by_id:
+            continue
+        hit = [f for f in by_id.values() if c.get("rect") and f.get("page") == c.get("page") and f.get("rect")
+               and overlaps(f["rect"], c["rect"])]
+        if any(mapped_value(f["value"], old, new) not in (None, f["value"]) for f in hit):
+            continue
+        where = f"“{old.strip()}” → “{new.strip()}” on page {int(c.get('page') or 0) + 1}"
+        if not has_lines:
+            notes.append(f"Your change {where} isn't on a figure DocuFlow recognised, and no line items were "
+                         "recognised on this invoice, so nothing was recalculated. Use “Set the columns” in the "
+                         "Fields tab, then edit the price again.")
+        else:
+            notes.append(f"Your change {where} isn't on a recognised figure (quantity, price, line amount, "
+                         "subtotal, VAT or total), so nothing was recalculated. Edit it from the Fields tab, or use "
+                         "“Set the columns” if the line items are read wrongly.")
+    return notes
+
+
 def manual_values(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) -> dict[str, str]:
     """Values the user typed (direct or on the page), without automatic recalculations."""
     return {fid: v["value"] for fid, v in effective_values(fields, changes, include_auto=False).items()

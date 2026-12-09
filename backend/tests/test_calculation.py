@@ -178,3 +178,14 @@ def test_record_and_csv_units():
     rows = build_record(fields, [{"id": "c", "field_id": "q", "new_text": "13,0 kg", "status": "approved"}])
     assert rows[0]["label"] == "Line 1 weight (Uien)" and rows[0]["difference"] == "+0,5 kg"
     assert "Line 1 weight (Uien);12,5 kg;13,0 kg;+0,5 kg" in to_csv(rows)
+
+
+def test_explains_edits_that_are_not_on_a_recognised_figure(client):
+    pdf = make_weight_invoice(headers=("Artikelomschr.", "Netto", "Kilotarief", "Regel"))  # columns not recognised
+    _doc, _job_, base = _job(client, pdf, "kg5.pdf")
+    doc = pymupdf.open(stream=pdf, filetype="pdf")
+    rect = list(doc[0].search_for("€ 2,40")[0])
+    r = client.post(f"{base}/changes/region", json={"page": 0, "rect": rect, "new_text": "€ 2,65"})
+    assert r.status_code == 200, r.text
+    notes = client.get(f"{base}/calculation").json()["notes"]
+    assert len(notes) == 1 and "no line items were recognised" in notes[0] and "€ 2,65" in notes[0]
