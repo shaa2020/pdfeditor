@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from app.services.validation import parse_amount, parse_percentage
+from app.services.validation import decimal_separator, parse_amount, parse_percentage
 
 TOLERANCE = Decimal("0.02")
 CENT = Decimal("0.01")
@@ -31,13 +31,14 @@ class Proposal:
     label: str
     old: str
     new: str
-    reason: str
+    reason: str  # with the numbers: "125,0 kg × € 2,65"
+    formula: str = ""  # in words: "Quantity × unit price"
 
     def to_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
 
 
-def format_like(original: str, value: Decimal) -> str:
+def format_like(original: str, value: Decimal, hint: str | None = None) -> str:
     """Write `value` the way `original` was written: '€ 1.234,56', '1,234.56 EUR', '300', ..."""
     m = re.search(r"\d[\d.,\s ]*\d|\d", original)
     if not m:
@@ -46,17 +47,13 @@ def format_like(original: str, value: Decimal) -> str:
     prefix, suffix = original[: m.start()], original[m.end():]
     prefix = prefix.replace("-", "").replace("−", "")
     compact = re.sub(r"[\s ]", "", num)
-    dec = thousands = None
-    if "," in compact and "." in compact:
-        dec = "," if compact.rfind(",") > compact.rfind(".") else "."
-        thousands = "." if dec == "," else ","
+    dec = decimal_separator(compact, hint)
+    thousands = None
+    if dec:
+        other = "." if dec == "," else ","
+        thousands = other if other in compact else None
     elif "," in compact or "." in compact:
-        sep = "," if "," in compact else "."
-        tail = compact.rsplit(sep, 1)[1]
-        if len(tail) in (1, 2):
-            dec = sep
-        else:
-            thousands = sep
+        thousands = "," if "," in compact else "."
     if re.search(r"\d[\s ]\d{3}", num):
         thousands = re.search(r"[\s ]", num).group(0)
     decimals = len(compact.rsplit(dec, 1)[1]) if dec else 0
@@ -76,6 +73,19 @@ def format_like(original: str, value: Decimal) -> str:
     return f"{prefix}{sign}{body}{suffix}" if not prefix.strip() else f"{sign}{prefix}{body}{suffix}"
 
 
+def money_hint(fields: list[dict[str, Any]]) -> str | None:
+    """The decimal separator the document uses for money ('1.234,56' -> ','), to read '12,500' right."""
+    votes = {",": 0, ".": 0}
+    for f in fields:
+        if f["field_type"] in ("subtotal", "total", "vat_amount", "line_item_amount", "line_item_unit_price"):
+            m = re.search(r"\d([.,])\d{2}(?!\d)", f.get("value") or "")
+            if m:
+                votes[m.group(1)] += 1
+    if votes[","] == votes["."]:
+        return None
+    return "," if votes[","] > votes["."] else "."
+
+
 def _best(fields: list[dict[str, Any]], ftype: str) -> dict[str, Any] | None:
     cands = [f for f in fields if f["field_type"] == ftype and not f.get("group")]
     if not cands:
@@ -85,30 +95,43 @@ def _best(fields: list[dict[str, Any]], ftype: str) -> dict[str, Any] | None:
     return max(cands, key=lambda f: f["confidence"])
 
 
-def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) -> list[Proposal]:
-    """fields: {id, field_type, label, value, group, confidence, rect}; changes: the item's change list."""
+def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
+                   manual: dict[str, str] | None = None) -> list[Proposal]:
+    """fields: {id, field_type, label, value, group, confidence, rect}; changes: the item's change list.
+
+    manual: {field id: value} the user typed; by default taken from changes with a field id.
+    """
     by_id = {str(f["id"]): f for f in fields}
-    manual: dict[str, str] = {}
-    for c in changes:
-        if c.get("status") == "rejected" or not c.get("field_id") or c.get("auto") == "totals":
-            continue
-        manual[str(c["field_id"])] = c.get("new_text", "")
+    hint = money_hint(fields)
+    if manual is None:
+        manual = {}
+        for c in changes:
+            if c.get("status") == "rejected" or not c.get("field_id") or c.get("auto") == "totals":
+                continue
+            manual[str(c["field_id"])] = c.get("new_text", "")
+    manual = {k: v for k, v in manual.items() if k in by_id}
     effective = {fid: manual.get(fid, f["value"]) for fid, f in by_id.items()}
-    edited = {fid for fid in manual if manual[fid] != by_id[fid]["value"]} if manual else set()
+    edited = {fid for fid in manual if manual[fid] != by_id[fid]["value"]}
     proposals: dict[str, Proposal] = {}
 
-    def amount(fid: str, original: bool = False) -> Decimal | None:
-        return parse_amount(by_id[fid]["value"] if original else effective[fid])
+    def parse(text: str | None) -> Decimal | None:
+        return parse_amount(text, hint)
 
-    def propose(f: dict[str, Any], value: Decimal, reason: str) -> None:
+    def amount(fid: str, original: bool = False) -> Decimal | None:
+        return parse(by_id[fid]["value"] if original else effective[fid])
+
+    def shown(fid: str) -> str:
+        return " ".join(effective[fid].split())
+
+    def propose(f: dict[str, Any], value: Decimal, reason: str, formula: str) -> None:
         fid = str(f["id"])
         if fid in edited:  # the user typed this figure: leave it alone
             return
-        current = parse_amount(effective[fid])
+        current = parse(effective[fid])
         if current is not None and abs(current - value) < Decimal("0.005"):
             return
-        new = format_like(by_id[fid]["value"], value)
-        proposals[fid] = Proposal(fid, f["field_type"], f["label"], by_id[fid]["value"], new, reason)
+        new = format_like(by_id[fid]["value"], value, hint)
+        proposals[fid] = Proposal(fid, f["field_type"], f["label"], by_id[fid]["value"], new, reason, formula)
         effective[fid] = new
         edited.add(fid)  # downstream figures treat it as changed
 
@@ -124,13 +147,14 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) 
             line_amounts.append(a)
         if not (q and p and a):
             continue
-        qi, pi, ai = (parse_amount(by_id[str(x["id"])]["value"]) for x in (q, p, a))
+        qi, pi, ai = (parse(by_id[str(x["id"])]["value"]) for x in (q, p, a))
         if None in (qi, pi, ai) or abs(qi * pi - ai) > TOLERANCE:  # original row isn't qty x price
             continue
         if str(q["id"]) in edited or str(p["id"]) in edited:
             qv, pv = amount(str(q["id"])), amount(str(p["id"]))
             if qv is not None and pv is not None:
-                propose(a, (qv * pv).quantize(CENT, rounding=ROUND_HALF_UP), "Quantity × unit price")
+                propose(a, (qv * pv).quantize(CENT, rounding=ROUND_HALF_UP),
+                        f"{shown(str(q['id']))} × {shown(str(p['id']))}", "Quantity × unit price")
 
     subtotal_f, vat_f, total_f = _best(fields, "subtotal"), _best(fields, "vat_amount"), _best(fields, "total")
     pct_f = _best(fields, "vat_percentage")
@@ -142,7 +166,7 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) 
         if None not in originals and sub_orig is not None and abs(sum(originals) - sub_orig) <= TOLERANCE:
             values = [amount(str(a["id"])) for a in line_amounts]
             if None not in values:
-                propose(subtotal_f, sum(values), "Sum of the line amounts")
+                propose(subtotal_f, sum(values), f"Sum of {len(values)} line amounts", "Sum of the line amounts")
 
     # 3. VAT amount = subtotal x VAT rate
     base_f = subtotal_f
@@ -157,7 +181,7 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) 
             sub_now = amount(str(base_f["id"]))
             if sub_now is not None:
                 propose(vat_f, (sub_now * pct_now / 100).quantize(CENT, rounding=ROUND_HALF_UP),
-                        f"Subtotal × {pct_now.normalize()}% VAT")
+                        f"{_pct(pct_now, hint)} of {shown(str(base_f['id']))}", f"Subtotal × {_pct(pct_now, hint)} VAT")
 
     # 4. total = subtotal + VAT
     if total_f and subtotal_f:
@@ -168,5 +192,15 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) 
             sub_now = amount(str(subtotal_f["id"]))
             vat_now = amount(str(vat_f["id"])) if vat_f else Decimal(0)
             if sub_now is not None and vat_now is not None:
-                propose(total_f, sub_now + vat_now, "Subtotal + VAT" if vat_f else "Equal to the subtotal")
+                if vat_f:
+                    propose(total_f, sub_now + vat_now, f"{shown(str(subtotal_f['id']))} + {shown(str(vat_f['id']))}",
+                            "Subtotal + VAT")
+                else:
+                    propose(total_f, sub_now, f"Equal to the subtotal {shown(str(subtotal_f['id']))}",
+                            "Equal to the subtotal")
     return list(proposals.values())
+
+
+def _pct(p: Decimal, hint: str | None = None) -> str:
+    text = format(p.normalize(), "f")
+    return (text.replace(".", ",") if hint == "," else text) + "%"

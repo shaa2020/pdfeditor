@@ -74,12 +74,73 @@ CUSTOMER_LABEL = re.compile(r"^(bill\s*to|invoice\s*to|billed\s*to|customer|klan
                             re.IGNORECASE)
 
 TABLE_HEADERS = {
-    "description": re.compile(r"^(description|omschrijving|item|product|artikel|service|dienst)$", re.I),
-    "quantity": re.compile(r"^(qty|quantity|aantal|hoeveelheid|units?)$", re.I),
-    "unit_price": re.compile(r"^(unit\s*price|price|prijs|stukprijs|tarief|rate|prijs\s*per\s*stuk)$", re.I),
-    "amount": re.compile(r"^(amount|total|bedrag|totaal|line\s*total)$", re.I),
-    "vat_rate": re.compile(r"^(vat|btw|vat\s*%|btw\s*%|tax)$", re.I),
+    "description": re.compile(r"^(description|omschrijving|item|items|product|producten|artikel|artikelen|service|"
+                              r"dienst|diensten|goods|article|specificatie|specification|naam|name)$", re.I),
+    "quantity": re.compile(r"^(qty|quantity|aantal|hoeveelheid|units?|stuks|pcs|pieces|amount\s*of|"
+                           r"weight|gewicht|netto\s*gewicht|net\s*weight|kg|kgs|kilo|kilos|kilogram|kilograms|"
+                           r"gram|grams|gr|g|ton|tonnes?|liter|liters|litre|litres|l|ltr|m|m2|m3|meter|meters|"
+                           r"hours?|hrs|uren|uur|days?|dagen|dag|volume|qty\s*kg|aantal\s*kg|kg\s*netto|"
+                           r"(weight|gewicht|quantity|hoeveelheid|aantal)\s*(in\s*)?(kg|g|gram|ton|l|liter|m|uren|"
+                           r"hours|stuks)|(netto|net|bruto|gross)\s*(kg|kilo|gewicht|weight|g|ton|l|liter))$", re.I),
+    "unit_price": re.compile(r"^(unit\s*price|price|prijs|stukprijs|tarief|rate|prijs\s*per\s*stuk|eenheidsprijs|"
+                             r"kiloprijs|kilo\s*prijs|kg\s*prijs|kg\s*price|literprijs|uurtarief|uurprijs|"
+                             r"hourly\s*rate|day\s*rate|dagtarief|per\s*(kg|kilo|stuk|unit|uur|hour|l|liter|ton|m|"
+                             r"m2|m3|g|gram)|(unit\s*)?(price|prijs|tarief|rate)\s*(/|per|p\.?)\s*(kg|kilo|stuk|"
+                             r"st|unit|uur|hour|hr|l|ltr|liter|litre|ton|m|m2|m3|g|gram|pc|piece|item)|"
+                             r"(€|eur|euro)\s*(/|per|p\.?)\s*(kg|kilo|stuk|st|unit|uur|hour|l|liter|ton|m|m2|m3|g)|"
+                             r"(kg|kilo|stuk|uur|hour|liter|ton)\s*(price|prijs|tarief|rate))$", re.I),
+    "amount": re.compile(r"^(amount|total|bedrag|totaal|line\s*total|line\s*amount|subtotal|subtotaal|"
+                         r"regeltotaal|totaalbedrag|totaal\s*excl\.?(\s*btw)?|amount\s*excl\.?(\s*vat)?|"
+                         r"net\s*amount|netto(\s*bedrag)?|value|waarde|bedrag\s*excl\.?(\s*btw)?|(regel)?bedrag\s*netto)$", re.I),
+    "vat_rate": re.compile(r"^(vat|btw|vat\s*%|btw\s*%|tax|vat\s*rate|btw\s*tarief|tarief\s*btw)$", re.I),
 }
+# a header such as "Price (€)", "Weight (kg):" or "Bedrag EUR" counts as its plain name
+_HEADER_NOISE = re.compile(r"\((?:€|eur|euro|excl\.?|incl\.?|ex\.?\s*vat|excl\.?\s*btw)\)|[€:*]|\b(?:eur|euro)\b",
+                           re.I)
+_HEADER_UNIT = re.compile(r"^(.*?)\s*\(\s*(kg|kgs|g|gram|ton|l|ltr|liter|litre|m|m2|m3|uren|hours|hrs|stuks|pcs)"
+                          r"\s*\)$", re.I)
+
+
+def normalise_header(text: str) -> str:
+    t = " ".join(_HEADER_NOISE.sub(" ", text).split()).strip(" .")
+    m = _HEADER_UNIT.match(t)
+    if m:  # "Weight (kg)" -> "weight kg", "Price (/kg)" handled by the regex itself
+        t = f"{m.group(1)} {m.group(2)}".strip()
+    return t.lower()
+
+
+def header_role(text: str, custom: dict[str, str] | None = None) -> str | None:
+    """Which line-item column a table header names (custom names set for the company win)."""
+    norm = normalise_header(text)
+    if not norm:
+        return None
+    if custom:
+        for name, role in custom.items():
+            if normalise_header(name) == norm:
+                return role if role in TABLE_HEADERS else None
+    for key, rx in TABLE_HEADERS.items():
+        if rx.match(norm) or rx.match(text.strip()):
+            return key
+    return None
+
+
+def unit_of(header: str) -> str | None:
+    """'Price per kg' / 'Weight (kg)' / '€/uur' -> 'kg' / 'uur'."""
+    m = re.search(r"(?:/|\bper\b|\bp\.?\s|\(|\b(?:netto|net|bruto|gross)\s)\s*(kg|kilo|stuk|st|unit|uur|hour|hr|l|ltr|liter|litre|ton|m2|m3|m|g|"
+                  r"gram|pc|piece)\b", header, re.I) or re.match(
+        r"^\s*(kg|kgs|kilo|gram|g|ton|liter|litre|l|uren|hours|hrs|m2|m3|m)\b", header.strip(), re.I) or re.search(
+        r"\b(kilo|kg|liter|uur)(?:prijs|tarief)\b", header, re.I)
+    if not m:
+        if re.search(r"\b(gewicht|weight)\b", header, re.I):
+            return "kg"
+        if re.search(r"\b(stuks|pcs|pieces|stukprijs)\b", header, re.I):
+            return "stuk"
+        return None
+    u = m.group(1).lower()
+    return {"kilo": "kg", "kgs": "kg", "kilogram": "kg", "hour": "uur", "hr": "uur", "hrs": "uur", "hours": "uur",
+            "uren": "uur", "ltr": "l", "liter": "l", "litre": "l", "gram": "g", "piece": "stuk", "pc": "stuk",
+            "st": "stuk", "unit": "stuk"}.get(u, u)
+
 
 FIELD_LABELS = {
     **{k: v[2] for k, v in LABELLED_FIELDS.items()},
@@ -161,8 +222,9 @@ def _below_neighbour(line: Line, page_lines: list[Line], max_gap: float = 20) ->
     return min(cands, key=lambda o: o.bbox[1], default=None)
 
 
-def detect_fields(lines: list[Line], page_widths: dict[int, float], company_names: list[str] | None = None
-                  ) -> list[DetectedField]:
+def detect_fields(lines: list[Line], page_widths: dict[int, float], company_names: list[str] | None = None,
+                  custom_headers: dict[str, str] | None = None) -> list[DetectedField]:
+    """custom_headers: column names set for the company, e.g. {"Netto kg": "quantity"}."""
     fields: list[DetectedField] = []
     by_page: dict[int, list[Line]] = {}
     for ln in lines:
@@ -261,14 +323,15 @@ def detect_fields(lines: list[Line], page_widths: dict[int, float], company_name
                     add(_field("company_name", line, m.start(), m.end(), 0.95, width, page_lines),
                         (id(line), m.start()))
 
-        fields.extend(_detect_line_items(page_lines, width, taken))
+        fields.extend(_detect_line_items(page_lines, width, taken, custom_headers))
 
     # keep the most confident value first per type
     fields.sort(key=lambda f: (f.page, f.rect[1], f.rect[0]))
     return fields
 
 
-def _detect_line_items(page_lines: list[Line], width: float, taken: set) -> list[DetectedField]:
+def _detect_line_items(page_lines: list[Line], width: float, taken: set,
+                       custom_headers: dict[str, str] | None = None) -> list[DetectedField]:
     result: list[DetectedField] = []
     bands: list[list[Line]] = []
     for ln in sorted(page_lines, key=lambda x: x.bbox[1]):
@@ -283,10 +346,10 @@ def _detect_line_items(page_lines: list[Line], width: float, taken: set) -> list
     for i, band in enumerate(bands):
         cols = {}
         for ln in band:
-            for key, rx in TABLE_HEADERS.items():
-                if rx.match(ln.text.strip()) and key not in cols:
-                    cols[key] = ln
-        if "description" in cols and len(cols) >= 3:
+            key = header_role(ln.text, custom_headers)
+            if key and key not in cols:
+                cols[key] = ln
+        if "description" in cols and len(cols) >= 3 and ("amount" in cols or "unit_price" in cols):
             header_idx = i
             columns = cols
             break
@@ -315,10 +378,22 @@ def _detect_line_items(page_lines: list[Line], width: float, taken: set) -> list
             }.get(col)
             if ftype and (id(ln), 0) not in taken:
                 taken.add((id(ln), 0))
-                result.append(_field(ftype, ln, 0, len(ln.text), 0.7, width, page_lines, group=f"line_{row_no}"))
+                f = _field(ftype, ln, 0, len(ln.text), 0.7, width, page_lines, group=f"line_{row_no}")
+                if col in ("quantity", "unit_price"):
+                    unit = unit_of(columns[col].text) or unit_of(" ".join(
+                        columns[k].text for k in ("quantity", "unit_price") if k in columns)) or _value_unit(ln.text)
+                    if unit:
+                        f.match["unit"] = unit
+                    f.match["header"] = columns[col].text.strip()
+                result.append(f)
         if row_no > 200:
             break
     return result
+
+
+def _value_unit(text: str) -> str | None:
+    m = re.search(r"\d\s*(kg|kgs|g|gr|gram|ton|l|ltr|liter|m2|m3|m|uur|uren|hrs?|st|stuks|pcs)\b", text, re.I)
+    return unit_of(f"per {m.group(1)}") or m.group(1).lower() if m else None
 
 
 def _nearest(ln: Line, centers: dict[str, float]) -> str:

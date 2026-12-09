@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { BadgeCheck, CircleSlash, Clock, Globe2, RefreshCw, ShieldAlert, ShieldCheck, Undo2, UserCheck } from "lucide-react";
-import type { ApprovalState, Change, ItemChecks, ValidationIssue, ViesResult } from "@/lib/types";
+import { CalculationTable } from "@/components/editor/calculation-table";
+import type { CalculationRow, ApprovalState, Change, ItemChecks, ValidationIssue, ViesResult } from "@/lib/types";
 import { timeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Notice } from "@/components/common";
@@ -122,9 +123,11 @@ export function ApprovalBanner({
   onApprove,
   onReturn,
   onWithdraw,
+  calculation = [],
 }: {
   state: ApprovalState | null;
   changes: Change[];
+  calculation?: CalculationRow[];
   busy: boolean;
   onApprove: (note: string) => void;
   onReturn: (note: string) => void;
@@ -158,6 +161,7 @@ export function ApprovalBanner({
                 </li>
               ))}
             </ul>
+            {calculation.length > 0 && <CalculationTable className="mt-3" rows={calculation} layout="table" title="How the figures follow" />}
             {returning && (
               <Textarea className="mt-2 text-xs" rows={2} autoFocus placeholder="What should be changed? (shown to the sender)" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
             )}

@@ -41,7 +41,7 @@ from app.schemas import (
 from app.services import documents as doc_service
 from app.services import editing
 from app.services import approvals as approval_service
-from app.services import totals as totals_service
+from app.services import calculation as calc_service
 from app.services.audit import audit
 from app.services.zips import build_zip
 from app.workers.tasks import dispatch
@@ -262,29 +262,7 @@ def item_fields(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(get
              "rect": r.rect, "confidence": r.confidence, "source": r.source, "group": r.group} for r in records]
 
 
-def _mapped_value(value: str, old: str, new: str) -> str | None:
-    """Where `value` sits in `old`, return what replaced it in `new` (None if that can't be told)."""
-    import difflib
-
-    start = old.find(value)
-    if start < 0 or old.find(value, start + 1) >= 0:
-        return None
-    prefix, suffix = old[:start], old[start + len(value):]
-    if new.startswith(prefix) and new.endswith(suffix) and len(prefix) + len(suffix) <= len(new):
-        return new[len(prefix):len(new) - len(suffix)].strip()
-    # otherwise line the words up and take the words that replaced the value's words
-    a, b = old.split(), new.split()
-    va = value.split()
-    k = next((n for n in range(len(a) - len(va) + 1) if a[n:n + len(va)] == va), None)
-    if k is None:
-        return None
-    out: list[str] = []
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-        lo, hi = max(i1, k), min(i2, k + len(va))
-        if lo >= hi and not (tag == "insert" and k < i1 < k + len(va)):
-            continue
-        out += b[j1 + (lo - i1):j1 + (hi - i1)] if tag == "equal" else b[j1:j2]
-    return " ".join(out)
+_mapped_value = calc_service.mapped_value  # kept for older imports
 
 
 def _fields_after_edits(db: Session, item: EditingJobItem) -> tuple[list, bool]:
@@ -293,30 +271,18 @@ def _fields_after_edits(db: Session, item: EditingJobItem) -> tuple[list, bool]:
 
     records = db.scalars(select(DetectedFieldRecord).where(
         DetectedFieldRecord.version_id == item.base_version_id)).all()
-    by_id = {str(r.id): r for r in records}
-    fields = {str(r.id): f for r, f in zip(records, doc_service.fields_from_records(records))}
-    edited = False
-    for c in item.changes or []:
-        if c.get("status") == "rejected" or c.get("kind") not in (None, "text"):
+    dicts = [{"id": str(r.id), "value": r.value, "page": r.page, "rect": r.rect} for r in records]
+    eff = calc_service.effective_values(dicts, item.changes or [])
+    out, edited = [], False
+    for r, f in zip(records, doc_service.fields_from_records(records)):
+        value = eff.get(str(r.id), {}).get("value")
+        if value is None or value == f.value:
+            out.append(f)
             continue
-        targets = [c["field_id"]] if c.get("field_id") in fields else [
-            fid for fid, r in by_id.items()
-            if r.page == c.get("page") and r.rect[0] < c["rect"][2] and r.rect[2] > c["rect"][0]
-            and r.rect[1] < c["rect"][3] and r.rect[3] > c["rect"][1]]
-        for fid in targets:
-            f = fields.get(fid)
-            if f is None:
-                continue
-            value = c["new_text"] if c.get("field_id") == fid else _mapped_value(
-                f.value, c.get("original_text", ""), c.get("new_text", ""))
-            if value is None or value == f.value:
-                continue
-            edited = True
-            if value.strip():
-                fields[fid] = replace(f, value=value)
-            else:
-                fields.pop(fid)
-    return list(fields.values()), edited
+        edited = True
+        if value.strip():
+            out.append(replace(f, value=value))
+    return out, edited
 
 
 @router.get("/{job_id}/items/{item_id}/checks")
@@ -586,18 +552,28 @@ def replace_changes(job_id: uuid.UUID, item_id: uuid.UUID, body: ChangesReplaceI
 def _field_dicts(db: Session, item: EditingJobItem) -> list[dict]:
     records = db.scalars(select(DetectedFieldRecord).where(DetectedFieldRecord.version_id == item.base_version_id)).all()
     return [{"id": str(r.id), "field_type": r.field_type, "label": r.label, "value": r.value, "group": r.group,
-             "confidence": r.confidence, "rect": r.rect, "record": r} for r in records]
+             "confidence": r.confidence, "rect": r.rect, "page": r.page, "match": r.match, "record": r}
+            for r in records]
 
 
 @router.get("/{job_id}/items/{item_id}/totals")
 def suggest_totals(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(get_db),
                    _: User = Depends(get_current_user)):
     item = get_item_or_404(db, get_job_or_404(db, job_id), item_id)
-    proposals = totals_service.propose_totals(_field_dicts(db, item), item.changes or [])
     # suggestions already queued with the same value are not offered again
-    queued = {(c.get("field_id"), c.get("new_text")) for c in item.changes or [] if c.get("auto") == "totals"
-              and c.get("status") != "rejected"}
-    return [p.to_dict() for p in proposals if (p.field_id, p.new) not in queued]
+    return calc_service.outdated(_field_dicts(db, item), item.changes or [])
+
+
+@router.get("/{job_id}/items/{item_id}/calculation")
+def item_calculation(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(get_db),
+                     _: User = Depends(get_current_user)):
+    """The calculation record of the edits so far, and figures that should follow but are not updated yet."""
+    item = get_item_or_404(db, get_job_or_404(db, job_id), item_id)
+    fields = _field_dicts(db, item)
+    for f in fields:
+        f.pop("record", None)
+    changes = item.changes or []
+    return {"rows": calc_service.build_record(fields, changes), "outdated": calc_service.outdated(fields, changes)}
 
 
 @router.post("/{job_id}/items/{item_id}/changes/totals", response_model=JobItemOut)
@@ -605,7 +581,7 @@ def apply_totals(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(ge
                  _: User = Depends(require_role("editor"))):
     item = _editable_item(db, job_id, item_id)
     fields = _field_dicts(db, item)
-    proposals = totals_service.propose_totals(fields, item.changes or [])
+    proposals = calc_service.suggest(fields, item.changes or [])
     if not proposals:
         raise HTTPException(404, "All totals are already up to date.")
     by_id = {f["id"]: f["record"] for f in fields}
@@ -615,6 +591,7 @@ def apply_totals(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(ge
         rec = by_id[p.field_id]
         change = editing.change_for_field(rec.match, p.new, rec.field_type)
         change.update(field_id=p.field_id, field_label=rec.label, auto="totals", needs_review=False,
+                      calc_reason=p.reason, calc_formula=p.formula,
                       warnings=[f"Calculated automatically: {p.reason}."])
         changes.append(change)
     _save_changes(item, changes)

@@ -115,6 +115,7 @@ def create_version(
     job_id: uuid.UUID | None = None,
     based_on: uuid.UUID | None = None,
     approvals: list | None = None,
+    calculation: list | None = None,
 ) -> DocumentVersion:
     number = (db.scalar(select(func.max(DocumentVersion.version_number)).where(
         DocumentVersion.document_id == doc.id)) or 0) + 1
@@ -133,6 +134,7 @@ def create_version(
         results=results,
         rules_applied=rules,
         approvals=approvals,
+        calculation=calculation,
         note=note,
         job_id=job_id,
         based_on_version_id=based_on,
@@ -179,21 +181,38 @@ def lines_for(doc: Document, data: bytes) -> tuple[Any, list[pdf_engine.Line]]:
     return pdf, pdf_engine.extract_lines(pdf, ocr)
 
 
+def table_columns(company: Company | None) -> dict[str, str] | None:
+    """Line-item column names the user assigned for this company's invoices ({header: role})."""
+    return dict(company.table_columns) if company and company.table_columns else None
+
+
 def detect_and_store_fields(db: Session, doc: Document, version: DocumentVersion, data: bytes
                             ) -> list[field_service.DetectedField]:
+    """Detect fields and store them for the version. A field found again at the same place keeps
+    its id, so edits that refer to it (by field id) still point at it after re-detecting."""
     pdf, lines = lines_for(doc, data)
     names = []
     if doc.company:
         names = [n for n in {doc.company.name, doc.company.legal_name} if n]
     widths = {p.number: p.rect.width for p in pdf}
-    detected = field_service.detect_fields(lines, widths, names)
+    detected = field_service.detect_fields(lines, widths, names, table_columns(doc.company))
     pdf.close()
-    db.execute(delete(DetectedFieldRecord).where(DetectedFieldRecord.version_id == version.id))
+
+    def key(field_type: str, page: int, rect: list[float]) -> tuple:
+        return field_type, page, tuple(round(v) for v in rect)
+
+    existing = {key(r.field_type, r.page, r.rect): r for r in db.scalars(
+        select(DetectedFieldRecord).where(DetectedFieldRecord.version_id == version.id))}
     for f in detected:
-        db.add(DetectedFieldRecord(
-            document_id=doc.id, version_id=version.id, field_type=f.field_type, label=f.label, value=f.value,
-            page=f.page, rect=f.rect, confidence=f.confidence, source=f.source, group=f.group, match=f.match,
-        ))
+        rec = existing.pop(key(f.field_type, f.page, f.rect), None)
+        if rec is None:
+            rec = DetectedFieldRecord(document_id=doc.id, version_id=version.id)
+            db.add(rec)
+        rec.field_type, rec.label, rec.value, rec.page, rec.rect = f.field_type, f.label, f.value, f.page, f.rect
+        rec.confidence, rec.source, rec.group, rec.match = f.confidence, f.source, f.group, f.match
+    for rec in existing.values():
+        db.delete(rec)
+    db.flush()
     doc.field_summary = field_service.summarise_fields(detected)
     doc.validation = validate_invoice(detected, is_invoice=doc.category in INVOICE_CATEGORIES, company=doc.company)
     return detected
@@ -229,7 +248,7 @@ def ingest_document(
             pdf = pdf_engine.open_pdf(data)
             names = [n for n in {company.name, company.legal_name} if n] if company else []
             pre = field_service.detect_fields(pdf_engine.extract_lines(pdf), {p.number: p.rect.width for p in pdf},
-                                              names)
+                                              names, table_columns(company))
             pdf.close()
             parsed = parse_date(field_service.summarise_fields(pre).get("invoice_date"))
             if parsed and 1990 <= parsed.year <= today.year + 1:

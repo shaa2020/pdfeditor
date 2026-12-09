@@ -91,6 +91,76 @@ def make_invoice(
     return out.getvalue()
 
 
+def _nl(value: float, decimals: int = 2) -> str:
+    """1234.5 -> '1.234,50' (Dutch number format)."""
+    us = f"{value:,.{decimals}f}"
+    return us.replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def make_weight_invoice(
+    *,
+    company: str = "Groente Groothandel B.V.",
+    lines: list[tuple[str, float, float, int]] | None = None,
+    vat_rate: float = 9.0,
+    headers: tuple[str, str, str, str] = ("Omschrijving", "Gewicht (kg)", "Prijs per kg", "Bedrag"),
+) -> bytes:
+    """A Dutch invoice priced by weight: description | kg | price per kg | amount.
+
+    lines: (description, kg, price per kg, decimals shown for the weight).
+    """
+    lines = lines or [("Tomaten los", 125.0, 2.40, 1), ("Uien geel", 12.5, 1.10, 1), ("Saffraan", 0.75, 8.00, 3)]
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+
+    def t(x, y, text, size=10, font="helv"):
+        _write(page, x, y, text, size, font)
+
+    t(40, 62, company, 16, "hebo")
+    t(40, 78, "Marktweg 12, 2671 AB Naaldwijk", 9)
+    t(400, 62, "FACTUUR", 20, "hebo")
+    t(40, 130, "Factuur aan:", 9, "hebo")
+    t(40, 144, "Restaurant De Haven", 10)
+    t(360, 130, "Factuurnummer:", 9, "hebo")
+    t(450, 130, "F-2026-0042", 10)
+    t(360, 144, "Factuurdatum:", 9, "hebo")
+    t(450, 144, "15-01-2026", 10)
+    t(360, 158, "Vervaldatum:", 9, "hebo")
+    t(450, 158, "14-02-2026", 10)
+
+    y = 220
+    page.draw_line((40, y + 4), (555, y + 4), color=(0.6, 0.6, 0.6))
+    t(40, y, headers[0], 9, "hebo")
+    t(300, y, headers[1], 9, "hebo")
+    t(390, y, headers[2], 9, "hebo")
+    t(510, y, headers[3], 9, "hebo")
+    subtotal = 0.0
+    y += 20
+    for desc, kg, price, dec in lines:
+        amount = round(kg * price, 2)
+        subtotal += amount
+        t(40, y, desc, 10)
+        _right(page, 350, y, f"{_nl(kg, dec)} kg")
+        _right(page, 455, y, f"€ {_nl(price)}")
+        _right(page, 555, y, f"€ {_nl(amount)}")
+        y += 16
+    page.draw_line((40, y), (555, y), color=(0.6, 0.6, 0.6))
+    vat = round(subtotal * vat_rate / 100, 2)
+    y += 18
+    t(390, y, "Subtotaal", 10)
+    _right(page, 555, y, f"€ {_nl(subtotal)}")
+    y += 16
+    t(390, y, f"BTW {vat_rate:g}%", 10)
+    _right(page, 555, y, f"€ {_nl(vat)}")
+    y += 16
+    t(390, y, "Totaal", 10, "hebo")
+    _right(page, 555, y, f"€ {_nl(subtotal + vat)}", font="hebo")
+    t(40, 734, "Gelieve te betalen op IBAN NL91ABNA0417164300 o.v.v. het factuurnummer.", 9)
+    t(40, 790, f"{company}  |  KvK: 12345678  |  BTW: NL123456789B01", 8)
+    out = io.BytesIO()
+    doc.save(out)
+    return out.getvalue()
+
+
 _FONTS: dict[str, pymupdf.Font] = {}
 
 

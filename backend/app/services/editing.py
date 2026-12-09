@@ -8,6 +8,7 @@ an item is committed, and committing always creates a *new* document version.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import threading
@@ -20,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models import Document, EditingJob, EditingJobItem, User
 from app.services import documents as doc_service
+from app.services import calculation as calc_service
 from app.services import pdf_engine
 from app.services.audit import audit
 from app.services.rules import propose_changes, rule_applies
@@ -112,7 +114,8 @@ def base_bytes(item: EditingJobItem) -> bytes:
 
 
 def change_for_field(field_match: dict[str, Any], new_value: str, field_type: str) -> dict[str, Any]:
-    match = pdf_engine.Match(**field_match)
+    known = {f.name for f in dataclasses.fields(pdf_engine.Match)}
+    match = pdf_engine.Match(**{k: v for k, v in field_match.items() if k in known})
     change = pdf_engine.change_from_match(match, new_value, source="field", field_type=field_type)
     if field_type in ("subtotal", "vat_amount", "total", "line_item_amount", "line_item_unit_price",
                       "line_item_quantity", "vat_percentage"):
@@ -301,13 +304,16 @@ def commit_item(db: Session, item: EditingJobItem, user: User | None, *, rules: 
     if failed and len(failed) == len(results):
         raise RuntimeError("None of the approved changes could be applied: " + (failed[0].error or "unknown error"))
 
-    original_fields = doc_service.fields_from_records(
-        [f for f in _fields_for_version(db, doc, item.base_version_id or doc.current_version_id)]
-    )
+    base_records = list(_fields_for_version(db, doc, item.base_version_id or doc.current_version_id))
+    original_fields = doc_service.fields_from_records(base_records)
+    applied_ids = {r.id for r in results if r.applied}
+    calculation = calc_service.build_record(
+        [calc_service.record_dict(r) for r in base_records],
+        [c for c in approved if c.get("id") in applied_ids or not applied_ids])
     version = doc_service.create_version(
         db, doc, out, kind="edited", user=user, changes=approved, results=result_dicts, rules=rules,
         note=f"{len(approved)} change(s) applied", job_id=item.job_id, based_on=item.base_version_id,
-        approvals=approvals,
+        approvals=approvals, calculation=calculation or None,
     )
     edited_fields = doc_service.detect_and_store_fields(db, doc, version, out)
     validation = validate_invoice(edited_fields, is_invoice=doc.category in doc_service.INVOICE_CATEGORIES,
@@ -328,7 +334,8 @@ def commit_item(db: Session, item: EditingJobItem, user: User | None, *, rules: 
           details={"version": version.version_number, "job_id": str(item.job_id),
                    "changes": [{"from": c["original_text"], "to": c["new_text"], "page": c["page"] + 1}
                                for c in approved],
-                   "approvals": approvals})
+                   "approvals": approvals,
+                   **({"calculation": calculation} if calculation else {})})
 
 
 def _fields_for_version(db: Session, doc: Document, version_id):

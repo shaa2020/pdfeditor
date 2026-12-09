@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { ArrowLeft, ArrowLeftRight, Columns2, Diff, Download, Eye, FilePen, GitCompareArrows, History, ListChecks, RotateCcw, ScanLine, ShieldCheck, SplitSquareHorizontal, UserCheck } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, Calculator, ChevronDown, Columns2, Diff, Download, Eye, FilePen, GitCompareArrows, History, ListChecks, RotateCcw, ScanLine, ShieldCheck, SplitSquareHorizontal, UserCheck } from "lucide-react";
 import { useFetch } from "@/hooks/use-fetch";
 import { api, download, fileUrl, qs } from "@/lib/api";
 import { driveOcr } from "@/lib/ocr";
@@ -15,6 +15,7 @@ import { ConfirmDialog, ErrorBox, Notice, PageHeader, StatusBadge, ValidationLis
 import { PdfViewer, type Highlight, type ZoomState } from "@/components/pdf/pdf-viewer";
 import { PageCompare, type CompareMode } from "@/components/pdf/page-compare";
 import { PageThumbnails, type PageMark } from "@/components/pdf/page-thumbnails";
+import { AuditCalculation, CalculationTable } from "@/components/editor/calculation-table";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -192,6 +193,16 @@ export default function DocumentDetailPage() {
                           ))}
                         </ul>
                       )}
+                      {v.calculation && v.calculation.length > 0 && (
+                        <details className="group mt-2">
+                          <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-md px-1 py-0.5 text-xs font-medium text-primary hover:bg-primary/8">
+                            <Calculator className="h-3.5 w-3.5" /> Calculation record: {v.calculation.length} figure{v.calculation.length === 1 ? "" : "s"}
+                            <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+                          </summary>
+                          <CalculationTable className="mt-2" rows={v.calculation} layout="table" title={null}
+                            csv={{ path: `/documents/${doc.id}/versions/${v.id}/calculation.csv`, filename: `${doc.filename.replace(/\.pdf$/i, "")}_v${v.version_number}_calculation.csv` }} />
+                        </details>
+                      )}
                     </div>
                     <div className="flex gap-2 [&>*]:flex-1 sm:[&>*]:flex-none">
                       <Button size="sm" variant="outline" onClick={() => download(fileUrl(doc.id, { versionId: v.id, download: true }), doc.filename).catch((e) => toast.error(e.message))}><Download /> Download</Button>
@@ -339,6 +350,7 @@ function DocumentActivity({ documentId }: { documentId: string }) {
               <div>
                 <div>{a.summary}</div>
                 <div className="text-xs text-muted-foreground">{a.user_name}, {a.action}</div>
+                <AuditCalculation details={a.details} filename={`calculation_${a.created_at.slice(0, 10)}.csv`} />
               </div>
               <span className="whitespace-nowrap text-xs text-muted-foreground" title={formatDate(a.created_at, true)}>{timeAgo(a.created_at)}</span>
             </li>

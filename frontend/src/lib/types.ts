@@ -25,6 +25,8 @@ export interface Company {
   iban: string | null;
   website: string | null;
   has_logo: boolean;
+  /** line-item column names set by hand: {"Netto kg": "quantity"} */
+  table_columns?: Record<string, ColumnRole> | null;
   created_at: string;
   updated_at: string;
   document_count: number;
@@ -101,7 +103,38 @@ export interface Version {
   results: ChangeResult[] | null;
   rules_applied: Rule[] | null;
   approvals?: VersionApproval[] | null;
+  calculation?: CalculationRow[] | null;
   created_by_name: string | null;
+}
+
+/** One figure in the calculation record: what changed, by how much and why. */
+export interface CalculationRow {
+  field_id: string;
+  field_type: string;
+  label: string;
+  line: number | null;
+  old: string;
+  new: string;
+  difference: string | null;
+  by: "you" | "calculated";
+  why: string;
+  formula: string | null;
+  status: ChangeStatus;
+  change_id?: string;
+}
+
+export interface ItemCalculation {
+  rows: CalculationRow[];
+  outdated: TotalsProposal[];
+}
+
+export type ColumnRole = "description" | "quantity" | "unit_price" | "amount" | "vat_rate" | "ignore";
+
+export interface HeaderCell {
+  text: string;
+  rect: number[];
+  role: ColumnRole;
+  saved: boolean;
 }
 
 export interface VersionApproval {
@@ -168,6 +201,9 @@ export interface Change {
   style_override?: StyleOverride | null;
   /** "totals" for figures calculated by the totals helper */
   auto?: string;
+  /** for automatic totals: the formula with the numbers, e.g. "125 kg × € 2,65" */
+  calc_reason?: string;
+  calc_formula?: string;
   insert_only?: boolean;
   stamp_color?: StampColor;
   asset_key?: string;
@@ -210,6 +246,7 @@ export interface TotalsProposal {
   old: string;
   new: string;
   reason: string;
+  formula?: string;
 }
 
 export interface Rule {

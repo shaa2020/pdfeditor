@@ -1,4 +1,5 @@
 "use client";
+import { AuditCalculation } from "@/components/editor/calculation-table";
 import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -114,7 +115,7 @@ function AuditTab() {
                   <TD className="whitespace-nowrap text-xs max-md:!text-[13px] max-md:text-muted-foreground">{formatDate(a.created_at, true)}</TD>
                   <TD data-label="User" className="whitespace-nowrap">{a.user_name}</TD>
                   <TD data-label="Action"><code className="rounded bg-muted px-1.5 py-0.5 text-xs">{a.action}</code></TD>
-                  <TD className="text-sm max-md:!block max-md:!text-left">{a.summary}</TD>
+                  <TD className="text-sm max-md:!block max-md:!text-left">{a.summary}<AuditCalculation details={a.details} filename={`calculation_${a.created_at.slice(0, 10)}.csv`} /></TD>
                 </TR>
               ))}
             </TBody>

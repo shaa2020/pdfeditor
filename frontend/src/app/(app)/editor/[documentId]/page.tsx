@@ -4,17 +4,19 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { ArrowLeft, Calculator, CheckCircle2, ChevronDown, Columns2, GitCompareArrows, Send, ShieldAlert, ShieldCheck, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, ImagePlus, Keyboard, Maximize2, Minimize2, MoveHorizontal, PenLine, Redo2, Square, Stamp, Undo2, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type, X } from "lucide-react";
+import { ArrowLeft, Calculator, CheckCircle2, ChevronDown, Columns2, Columns3, GitCompareArrows, Send, ShieldAlert, ShieldCheck, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, ImagePlus, Keyboard, Maximize2, Minimize2, MoveHorizontal, PenLine, Redo2, Square, Stamp, Undo2, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type, X } from "lucide-react";
 import { api, download, fileUrl } from "@/lib/api";
 import { isStaleAnalysis } from "@/lib/format";
 import { driveOcr } from "@/lib/ocr";
-import type { ApprovalState, Change, ChangeResult, DetectedField, DocumentDetail, JobDetail, JobItem, StampColor, StyleOverride, TextLine, TotalsProposal } from "@/lib/types";
+import type { ApprovalState, Change, ChangeResult, DetectedField, DocumentDetail, ItemCalculation, JobDetail, JobItem, StampColor, StyleOverride, TextLine, TotalsProposal } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/auth-provider";
 import { ErrorBox, Notice, StatusBadge, ValidationList } from "@/components/common";
 import { ChangeDetail, ChangeList, DecisionBar, changeTitle } from "@/components/editor/change-panels";
 import { InlineEditor, ShortcutsDialog, SignatureDialog, StyleControls, downscaleImage, intToHex } from "@/components/editor/page-tools";
 import { changeTone, changesKey, itemApi } from "@/components/editor/item-actions";
+import { CalculationTable } from "@/components/editor/calculation-table";
+import { TableColumnsDialog } from "@/components/editor/table-columns-dialog";
 import { ApprovalBanner, InvoiceChecks, SendForApprovalHint, checkCounts, useItemChecks } from "@/components/editor/review-panels";
 import { PageCompare, type CompareMode } from "@/components/pdf/page-compare";
 import { PageThumbnails, type PageMark } from "@/components/pdf/page-thumbnails";
@@ -92,6 +94,8 @@ export default function SingleEditorPage() {
   const [signatureOpen, setSignatureOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [proposals, setProposals] = useState<TotalsProposal[]>([]);
+  const [calc, setCalc] = useState<ItemCalculation | null>(null);
+  const [columnsOpen, setColumnsOpen] = useState(false);
   const [totalsDismissed, setTotalsDismissed] = useState("");
   const imageInput = useRef<HTMLInputElement>(null);
   const imageCover = useRef(false);
@@ -199,18 +203,24 @@ export default function SingleEditorPage() {
   const undo = () => travel("undo");
   const redo = () => travel("redo");
 
-  const financialKey = changes.filter((c) => c.field_type && FINANCIAL.has(c.field_type) && c.status !== "rejected").map((c) => `${c.id}:${c.new_text}:${c.auto ?? ""}`).join("|");
+  // any text edit can change a figure (edits on the page too), so the record follows all of them
+  const calcKey = changes.filter((c) => (c.kind ?? "text") === "text").map((c) => `${c.id}:${c.new_text}:${c.status}`).join("|");
   useEffect(() => {
-    if (!ia || !financialKey || locked) {
+    if (!ia || !calcKey) {
       setProposals([]);
+      setCalc(null);
       return;
     }
     let cancelled = false;
-    ia.totals().then((p) => !cancelled && setProposals(p)).catch(() => undefined);
+    ia.calculation().then((r) => {
+      if (cancelled) return;
+      setCalc(r);
+      setProposals(locked ? [] : r.outdated);
+    }).catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [ia, financialKey, locked]);
+  }, [ia, calcKey, locked]);
 
   // what saving needs (second approval of financial edits)
   useEffect(() => {
@@ -797,6 +807,10 @@ export default function SingleEditorPage() {
               <Button onClick={() => { setJob(null); setSelection(null); setSplit(true); setSingle("original"); setStartKey((k) => k + 1); }}><Pencil /> Edit again</Button>
             </div>
           </div>
+          {resultVersion?.calculation?.length ? (
+            <CalculationTable className="mt-3" rows={resultVersion.calculation} layout="table" title="Calculation record"
+              csv={{ path: `/documents/${doc.id}/versions/${resultVersion.id}/calculation.csv`, filename: `${doc.filename.replace(/\.pdf$/i, "")}_v${resultVersion.version_number}_calculation.csv` }} />
+          ) : null}
           {item.validation && <div className="mt-3"><ValidationList issues={item.validation} compact /></div>}
         </Card>
       )}
@@ -804,23 +818,26 @@ export default function SingleEditorPage() {
       <input ref={imageInput} type="file" accept="image/png,image/jpeg" className="hidden" onChange={(e) => { onImageFile(e.target.files?.[0]); e.target.value = ""; }} />
       <SignatureDialog open={signatureOpen} onOpenChange={setSignatureOpen} onDone={onSignature} />
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      <TableColumnsDialog open={columnsOpen} onOpenChange={setColumnsOpen} documentId={doc.id} companyName={doc.company?.name ?? null} lines={lines}
+        onSaved={(d) => { setDoc(d); if (ia) api.get<DetectedField[]>(ia.fieldsUrl).then(setFields).catch(() => undefined); }} />
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_380px]">
         {/* pages */}
         <div className="min-w-0 space-y-2">
-          <ApprovalBanner state={approval} changes={changes} busy={saving} onApprove={(n) => decideApproval("approve", n)} onReturn={(n) => decideApproval("return", n)} onWithdraw={() => decideApproval("withdraw")} />
+          <ApprovalBanner state={approval} changes={changes} calculation={calc?.rows} busy={saving} onApprove={(n) => decideApproval("approve", n)} onReturn={(n) => decideApproval("return", n)} onWithdraw={() => decideApproval("withdraw")} />
           {toolbar}
-          {proposals.length > 0 && totalsDismissed !== financialKey && !locked && (
+          {proposals.length > 0 && totalsDismissed !== calcKey && !locked && (
             <div className="flex flex-col gap-2 rounded-xl border border-highlight/60 bg-highlight/10 px-3 py-2 text-sm sm:flex-row sm:items-center">
               <Calculator className="h-4 w-4 shrink-0 text-highlight-foreground max-sm:hidden" />
               <div className="min-w-0 flex-1">
                 <span className="font-medium">The totals no longer add up. </span>
                 <span className="text-muted-foreground">
-                  {proposals.map((p, i) => <span key={p.field_id}>{i ? ", " : ""}{p.label} <span className="line-through">{p.old}</span> → <b className="text-foreground">{p.new}</b></span>)}
+                  {proposals.map((p, i) => <span key={p.field_id}>{i ? ", " : ""}{p.label} <span className="line-through">{p.old}</span> → <b className="text-foreground" title={p.reason}>{p.new}</b></span>)}
                 </span>
+                {proposals[0]?.reason && <span className="block text-xs text-muted-foreground">{proposals.map((p) => p.reason).join(" · ")}</span>}
               </div>
               <div className="flex shrink-0 gap-1">
                 <Button size="sm" loading={busy} onClick={async () => { const it = await run(() => ia!.applyTotals()); if (it) { toast.success(`${proposals.length} updated total(s) added for review`); setTab("changes"); } }}><Calculator /> Update totals</Button>
-                <Button size="icon-sm" variant="ghost" className="h-8 w-8" aria-label="Dismiss" onClick={() => setTotalsDismissed(financialKey)}><X /></Button>
+                <Button size="icon-sm" variant="ghost" className="h-8 w-8" aria-label="Dismiss" onClick={() => setTotalsDismissed(calcKey)}><X /></Button>
               </div>
             </div>
           )}
@@ -927,7 +944,7 @@ export default function SingleEditorPage() {
                 )}
               </TabsContent>
               <TabsContent value="fields" className="mt-0">
-                <FieldPanel fields={fields} changes={changes} selectedId={selection?.kind === "field" ? selection.field.id : null} onSelect={(f) => { setSelection({ kind: "field", field: f }); setPage(f.page); }} />
+                <FieldPanel onSetColumns={can("editor") && !locked ? () => setColumnsOpen(true) : undefined} fields={fields} changes={changes} selectedId={selection?.kind === "field" ? selection.field.id : null} onSelect={(f) => { setSelection({ kind: "field", field: f }); setPage(f.page); }} />
               </TabsContent>
               <TabsContent value="text" className="mt-0">
                 <TextPanel lines={lines} onSelect={(l) => { setPage(l.page); setSelection({ kind: "area", page: l.page, rect: [l.bbox[0] - 0.5, l.bbox[1] - 0.5, l.bbox[2] + 0.5, l.bbox[3] + 0.5], text: l.text }); }} />
@@ -949,6 +966,7 @@ export default function SingleEditorPage() {
                     onRejectAll={() => run(() => ia!.decide("rejected", { change_ids: changes.filter((c) => c.status === "pending").map((c) => c.id) }))}
                   />
                 )}
+                {calc && calc.rows.length > 0 && <CalculationTable rows={calc.rows} title={locked ? "Calculation" : "Calculation so far"} />}
                 <ChangeList changes={changes} activeId={activeChange?.id} readOnly={locked} secondApproval={!!approval?.enabled && !approval?.paused_reason} onSelect={(c) => { setSelection({ kind: "change", id: c.id }); setPage(c.page); }} onDecide={(c, s) => run(() => ia!.update(c.id, { status: s }))} />
               </TabsContent>
             </div>
@@ -975,9 +993,15 @@ const GROUPS: { title: string; types: string[] }[] = [
   { title: "Amounts", types: ["subtotal", "vat_percentage", "vat_amount", "total"] },
 ];
 
-function FieldPanel({ fields, changes, selectedId, onSelect }: { fields: DetectedField[]; changes: Change[]; selectedId: string | null; onSelect: (f: DetectedField) => void }) {
+function FieldPanel({ fields, changes, selectedId, onSelect, onSetColumns }: { fields: DetectedField[]; changes: Change[]; selectedId: string | null; onSelect: (f: DetectedField) => void; onSetColumns?: () => void }) {
+  const setColumns = onSetColumns && (
+    <button type="button" onClick={onSetColumns} className="flex w-full items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
+      <Columns3 className="h-4 w-4 shrink-0" />
+      <span><span className="font-medium text-foreground">Line items not right?</span> Set the columns once; DocuFlow remembers them for this company.</span>
+    </button>
+  );
   if (!fields.length)
-    return <p className="py-6 text-center text-sm text-muted-foreground">No fields could be detected reliably. Use the All text tab or select an area on the page.</p>;
+    return <div className="space-y-3"><p className="py-6 text-center text-sm text-muted-foreground">No fields could be detected reliably. Use the All text tab or select an area on the page.</p>{setColumns}</div>;
   const changedIds = new Set(changes.map((c) => (c as Change & { field_id?: string }).field_id).filter(Boolean));
   const rows = [...new Set(fields.filter((f) => f.group).map((f) => f.group!))];
   const Row = ({ f }: { f: DetectedField }) => (
@@ -1013,6 +1037,7 @@ function FieldPanel({ fields, changes, selectedId, onSelect }: { fields: Detecte
           ))}
         </div>
       )}
+      {setColumns}
     </div>
   );
 }
@@ -1075,7 +1100,7 @@ function FieldEditor({ field, existing, onSubmit, disabled }: { field: DetectedF
   const [value, setValue] = useState(field.value);
   const [busy, setBusy] = useState(false);
   useEffect(() => setValue(existing?.new_text ?? field.value), [field.id, field.value, existing?.new_text]);
-  const financial = ["subtotal", "vat_amount", "total", "vat_percentage", "line_item_amount", "line_item_unit_price", "line_item_quantity"].includes(field.field_type);
+  const financial = FINANCIAL.has(field.field_type);
   return (
     <form
       className="space-y-4"
@@ -1101,7 +1126,7 @@ function FieldEditor({ field, existing, onSubmit, disabled }: { field: DetectedF
         <Label htmlFor="replacement" className="text-xs text-muted-foreground">Replacement value</Label>
         <Input id="replacement" value={value} onChange={(e) => setValue(e.target.value)} autoFocus disabled={disabled} />
       </div>
-      {financial && <Notice variant="warning">This is a financial value. Totals and VAT are not recalculated automatically — update related amounts yourself and check the validation after saving.</Notice>}
+      {financial && <Notice variant="warning">This is a financial value. After you add the change, DocuFlow offers to update the line amount, subtotal, VAT and total, and shows how each figure follows in the Changes tab.</Notice>}
       {field.confidence < 0.7 && <Notice variant="warning">This field was detected with low confidence. Verify that the highlighted text is the correct value.</Notice>}
       <Button type="submit" className="w-full" loading={busy} disabled={disabled || value === field.value}>{existing ? "Update change" : "Add change"}</Button>
     </form>

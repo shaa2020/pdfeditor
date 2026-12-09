@@ -84,6 +84,8 @@ class Company(TimestampMixin, Base):
     website: Mapped[str | None] = mapped_column(String(255))
     logo_key: Mapped[str | None] = mapped_column(String(512))
     logo_mime: Mapped[str | None] = mapped_column(String(50))
+    # line-item column names this company's invoices use, e.g. {"Netto kg": "quantity"}
+    table_columns: Mapped[dict[str, Any] | None] = mapped_column(JSONType)
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 
     documents: Mapped[list[Document]] = relationship(back_populates="company")
@@ -154,6 +156,8 @@ class DocumentVersion(Base):
     rules_applied: Mapped[list[Any] | None] = mapped_column(JSONType)
     # who approved the edit: [{"step": "editor"|"second", "user_id", "name", "at"}]
     approvals: Mapped[list[Any] | None] = mapped_column(JSONType)
+    # which figures changed and why: see services/calculation.py
+    calculation: Mapped[list[Any] | None] = mapped_column(JSONType)
     note: Mapped[str | None] = mapped_column(Text)
     based_on_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     job_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)

@@ -22,23 +22,41 @@ MONTHS = {
 }
 
 
-def parse_amount(text: str | None) -> Decimal | None:
-    """Parse European or US formatted amounts: '€ 1.234,56', '1,234.56', '-12,00'."""
+def decimal_separator(digits: str, hint: str | None = None) -> str | None:
+    """Which of ',' / '.' is the decimal separator in a string of digits and separators.
+
+    '1.234,56' -> ','; '2,4500' -> ','; '0,750' -> ','; '1.234' -> None (thousands);
+    '12,500' is ambiguous: `hint` (the document's money decimal separator) decides,
+    otherwise it is read as thousands.
+    """
+    if "," in digits and "." in digits:
+        return "," if digits.rfind(",") > digits.rfind(".") else "."
+    if "," not in digits and "." not in digits:
+        return None
+    sep = "," if "," in digits else "."
+    if digits.count(sep) > 1:
+        return None  # 1.234.567
+    head, tail = digits.split(sep)
+    if len(tail) != 3:
+        return sep  # 12,5 / 2,45 / 2,4500
+    if head in ("", "0"):
+        return sep  # 0,750
+    if hint:
+        return sep if hint == sep else None
+    return None
+
+
+def parse_amount(text: str | None, decimal_hint: str | None = None) -> Decimal | None:
+    """Parse European or US formatted amounts: '€ 1.234,56', '1,234.56', '-12,00', '12,5 kg'."""
     if not text:
         return None
-    t = text.replace("−", "-").replace("EUR", "").replace(" ", " ")
+    t = text.replace("−", "-").replace("EUR", "").replace("\u00a0", " ")
     negative = "-" in t or ("(" in t and ")" in t)
-    t = re.sub(r"[^\d.,]", "", t)
-    if not t or not re.search(r"\d", t):
+    m = re.search(r"\d[\d.,\s]*\d|\d", t)
+    if not m:
         return None
-    if "," in t and "." in t:
-        dec = "," if t.rfind(",") > t.rfind(".") else "."
-    elif "," in t or "." in t:
-        sep = "," if "," in t else "."
-        tail = t.rsplit(sep, 1)[1]
-        dec = sep if len(tail) in (1, 2) else None
-    else:
-        dec = None
+    t = re.sub(r"[^\d.,]", "", m.group(0))
+    dec = decimal_separator(t, decimal_hint)
     if dec:
         thousands = "." if dec == "," else ","
         t = t.replace(thousands, "").replace(dec, ".")

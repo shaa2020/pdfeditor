@@ -125,6 +125,7 @@ class CompanyOut(ORM):
     iban: str | None
     website: str | None
     has_logo: bool = False
+    table_columns: dict[str, str] | None = None
     created_at: datetime
     updated_at: datetime
     document_count: int = 0
@@ -180,6 +181,7 @@ class VersionOut(ORM):
     results: list[Any] | None = None
     rules_applied: list[Any] | None = None
     approvals: list[Any] | None = None
+    calculation: list[Any] | None = None
     created_by_name: str | None = None
 
 

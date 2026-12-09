@@ -477,6 +477,99 @@ def compare_versions(document_id: uuid.UUID, a: uuid.UUID, b: uuid.UUID, db: Ses
     return {"a": version_out(va), "b": version_out(vb), "pages": diff}
 
 
+@router.get("/{document_id}/versions/{version_id}/calculation.csv")
+def calculation_csv(document_id: uuid.UUID, version_id: uuid.UUID, db: Session = Depends(get_db),
+                    _: User = Depends(get_current_user)):
+    """The calculation record of a saved version (figures changed, old/new value, difference, formula)."""
+    from app.services import calculation as calc_service
+
+    doc = get_document_or_404(db, document_id)
+    version = next((v for v in doc.versions if v.id == version_id), None)
+    if not version:
+        raise HTTPException(404, "Version not found.")
+    if not version.calculation:
+        raise HTTPException(404, "This version has no calculation record.")
+    stem = doc.filename.rsplit(".", 1)[0]
+    return Response(calc_service.to_csv(version.calculation), media_type="text/csv; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="{stem}_v{version.version_number}_calculation.csv"'})
+
+
+class TableCellsIn(BaseModel):
+    page: int
+    rect: list[float]
+
+
+class TableColumnsIn(BaseModel):
+    columns: dict[str, str]
+
+
+ROLE_NAMES = {"description": "Description", "quantity": "Quantity", "unit_price": "Price per unit",
+              "amount": "Line amount", "vat_rate": "VAT", "ignore": "Ignore"}
+
+
+@router.post("/{document_id}/table-columns/cells")
+def table_header_cells(document_id: uuid.UUID, body: TableCellsIn, db: Session = Depends(get_db),
+                       _: User = Depends(get_current_user)):
+    """The header cells inside a box the user drew over the line-item table's header row,
+    with the role each one gets now (from the company's saved names or the built-in ones)."""
+    from app.services import fields as field_service
+
+    doc = get_document_or_404(db, document_id)
+    _, data = doc_service.current_bytes(doc)
+    pdf, lines = doc_service.lines_for(doc, data)
+    pdf.close()
+    x0, y0, x1, y1 = body.rect
+    custom = doc_service.table_columns(doc.company)
+    cells = []
+    for ln in lines:
+        b = ln.bbox
+        if ln.page != body.page or not ln.text.strip():
+            continue
+        cy = (b[1] + b[3]) / 2
+        if b[0] < x1 and b[2] > x0 and y0 <= cy <= y1:
+            name = ln.text.strip()
+            saved = (custom or {}).get(name)
+            cells.append({"text": name, "rect": [round(v, 2) for v in b],
+                          "role": saved or field_service.header_role(name, custom) or "ignore",
+                          "saved": saved is not None})
+    cells.sort(key=lambda c: c["rect"][0])
+    return {"cells": cells, "company": doc.company.name if doc.company else None, "roles": ROLE_NAMES}
+
+
+@router.put("/{document_id}/table-columns", response_model=DocumentDetail)
+def save_table_columns(document_id: uuid.UUID, body: TableColumnsIn, request: Request, db: Session = Depends(get_db),
+                       user: User = Depends(require_role("editor"))):
+    """Remember which line-item column each header is for this company, then read the document again."""
+    doc = get_document_or_404(db, document_id)
+    if not doc.company:
+        raise HTTPException(400, "Choose the company for this document first: column names are remembered "
+                                 "per company.")
+    bad = [r for r in body.columns.values() if r not in ROLE_NAMES]
+    if bad:
+        raise HTTPException(422, f"Unknown column type: {bad[0]}")
+    columns = {k.strip(): v for k, v in body.columns.items() if k.strip()}
+    if not columns:
+        raise HTTPException(422, "Assign at least one column.")
+    roles = [r for r in columns.values() if r != "ignore"]
+    if "description" not in roles or not ({"amount", "unit_price"} & set(roles)):
+        raise HTTPException(422, "Mark at least the description column and the amount or price column.")
+    dup = next((r for r in set(roles) if roles.count(r) > 1), None)
+    if dup:
+        raise HTTPException(422, f"{ROLE_NAMES[dup]} is assigned to more than one column.")
+    company = doc.company
+    company.table_columns = {**(company.table_columns or {}), **columns}
+    version, data = doc_service.current_bytes(doc)
+    doc_service.refresh_analysis(db, doc, version, data)
+    lines = db.scalar(select(func.count()).select_from(DetectedFieldRecord).where(
+        DetectedFieldRecord.version_id == version.id, DetectedFieldRecord.field_type == "line_item_amount"))
+    audit(db, user, "company.table_columns", "company", company.id, company_id=company.id,
+          summary=f"Set the line-item columns for {company.name}: "
+                  + ", ".join(f"{k} = {ROLE_NAMES[v]}" for k, v in columns.items()),
+          details={"columns": columns, "document_id": str(doc.id), "lines_found": lines}, request=request)
+    db.commit()
+    return detail(db, doc)
+
+
 @router.post("/{document_id}/versions/{version_id}/restore", response_model=DocumentDetail)
 def restore_version(document_id: uuid.UUID, version_id: uuid.UUID, request: Request, db: Session = Depends(get_db),
                     user: User = Depends(require_role("editor"))):
