@@ -300,76 +300,84 @@ def line_table(fields: list[dict[str, Any]]) -> dict[str, Any] | None:
     return {"rows": rows, "last": rows[-1], "page": next(iter(rows[-1].values()))["page"]}
 
 
-def add_line_change(fields: list[dict[str, Any]], changes: list[dict[str, Any]], description: str,
-                    quantity: str = "", unit_price: str = "", amount: str = "") -> dict[str, Any]:
-    """A change that adds a line under the invoice's last line, written like that line.
+def line_model(item_lines: list[Any], widths: dict[int, float], fields: list[dict[str, Any]],
+               anchor: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """The row a new line copies (see line_layout.find_row), with the line spacing of its table."""
+    from app.services import line_layout
 
-    Numbers typed bare take the format of the column ("25" -> "€25,00 /kg"); with quantity and price
-    the amount is quantity x price. Raises ValueError when the invoice has no line items.
+    table = None if anchor else line_table(fields)
+    model = line_layout.find_row(item_lines, widths, fields, field_row=table["last"] if table else None,
+                                 anchor=anchor)
+    if model is None:
+        return None
+    height = model["bottom"] - model["top"]
+    pitch = 0.0
+    if table and len(table["rows"]) > 1 and not anchor:
+        tops = [min(f["rect"][1] for f in g.values()) for g in table["rows"][-2:]]
+        pitch = tops[1] - tops[0]
+    elif model["prev_top"] is not None:
+        pitch = model["top"] - model["prev_top"]
+    elif model.get("next_row_top") is not None:
+        pitch = model["next_row_top"] - model["top"]
+    if not height * 1.05 <= pitch <= height * 3:
+        pitch = height * 1.45
+    model["pitch"] = round(pitch, 2)
+    model["rows"] = len(table["rows"]) if table else model.get("rows")
+    return model
+
+
+def add_line_change(fields: list[dict[str, Any]], changes: list[dict[str, Any]], model: dict[str, Any] | None,
+                    values: dict[str, str]) -> dict[str, Any]:
+    """A change that adds a line under the model row, written like it (font, size, columns).
+
+    Numbers typed bare take the format of their column ("25" -> "€25,00 /kg"); with quantity and price
+    and no amount, the amount is quantity x price.
     """
     from app.services import pdf_engine
 
-    table = line_table(fields)
-    if table is None:
-        raise ValueError("No invoice lines were recognised on this document, so a line can't be added under them.")
-    last, rows = table["last"], table["rows"]
+    if model is None:
+        raise ValueError("No table lines were found on this document. Use Select area to drag over the line "
+                         "you want to copy, then choose “Add a line under this one”.")
     hint = money_hint(fields)
-    ref = {col: last.get(ft) for col, ft in LINE_COLS}
-    vals = {"description": description.strip(), "quantity": quantity.strip(), "unit_price": unit_price.strip(),
-            "amount": amount.strip()}
-    for col, ft in LINE_COLS[1:]:
-        if vals[col] and ref[col]:
-            model = ref[col]["value"]
-            if _BARE.match(vals[col]) and _BARE.match(model):  # "10" under "9,82" -> "10,00"
-                typed = parse_amount(vals[col], hint)
-                vals[col] = format_like(model, typed, hint) if typed is not None else vals[col]
-            else:
-                vals[col] = in_original_format(ft, model, vals[col])
-    q, p = parse_amount(vals["quantity"], hint), parse_amount(vals["unit_price"], hint)
-    if not vals["amount"]:
-        if q is None or p is None:
-            raise ValueError("Enter the quantity and the price, or the amount.")
-        model = ref["amount"]["value"] if ref["amount"] else (ref["unit_price"] or {}).get("value", "0.00")
-        vals["amount"] = format_like(model, (q * p).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), hint)
-    if parse_amount(vals["amount"], hint) is None:
-        raise ValueError("The amount is not a number.")
-    if not vals["description"]:
-        raise ValueError("Enter a description for the new line.")
-
-    def top(g: dict[str, dict[str, Any]]) -> float:
-        return min(f["rect"][1] for f in g.values())
-
-    def bottom(g: dict[str, dict[str, Any]]) -> float:
-        return max(f["rect"][3] for f in g.values())
-
-    height = bottom(last) - top(last)
-    pitch = top(last) - top(rows[-2]) if len(rows) > 1 else 0
-    if not height * 1.05 <= pitch <= height * 3:
-        pitch = height * 1.45
-    cut = bottom(last) + max(0.5, (pitch - height) / 2)
-    cells = []
-    for col, _ft in LINE_COLS:
-        f = ref[col]
-        if f is None or not vals[col]:
+    cells = model["cells"]
+    vals = {c["key"]: str(values.get(c["key"], "") or "").strip() for c in cells}
+    by_role = {c["role"]: c for c in cells if c["role"]}
+    for c in cells:
+        typed, example = vals[c["key"]], c["example"]
+        if not typed or c["role"] == "description":
             continue
-        m = f.get("match") or {}
-        rect = m.get("rect") or f["rect"]
-        cells.append({"column": col, "text": vals[col], "rect": rect, "origin": m.get("origin") or [rect[0], rect[3]],
-                      "style": m.get("style") or {"font": "Helvetica", "size": 10, "color": 0, "flags": 0},
-                      "align": "left" if col == "description" else (m.get("align") if m.get("align") in
-                                                                    ("left", "right", "center") else "right"),
-                      "min_x": m.get("min_x", rect[0] - 40), "max_x": m.get("max_x", rect[2] + 40)})
-    n = sum(1 for c in changes if c.get("kind") == "add_line" and c.get("status") != "rejected")
-    x0 = min(c["rect"][0] for c in cells)
-    x1 = max(c["rect"][2] for c in cells)
+        if _BARE.match(typed) and (_BARE.match(example) or parse_amount(example, hint) is not None):
+            v = parse_amount(typed, hint)
+            if v is not None and re.search(r"\d", example):
+                vals[c["key"]] = format_like(example, v, hint)
+    q = parse_amount(vals.get("quantity", ""), hint) if "quantity" in by_role else None
+    p = parse_amount(vals.get("unit_price", ""), hint) if "unit_price" in by_role else None
+    if "amount" in by_role and not vals["amount"] and q is not None and p is not None:
+        vals["amount"] = format_like(by_role["amount"]["example"], (q * p).quantize(Decimal("0.01"),
+                                                                                   rounding=ROUND_HALF_UP), hint)
+    if "amount" in by_role and vals["amount"] and parse_amount(vals["amount"], hint) is None:
+        raise ValueError("The amount is not a number.")
+    if not any(vals.values()):
+        raise ValueError("Fill in the new line.")
+    written = [c for c in cells if vals[c["key"]]]
+    pitch, height = model["pitch"], model["bottom"] - model["top"]
+    cut = model["bottom"] + max(0.5, (pitch - height) / 2)
+    if model.get("next_top") is not None:
+        cut = min(cut, (model["bottom"] + model["next_top"]) / 2)
+    n = sum(1 for c in changes if c.get("kind") == "add_line" and c.get("status") != "rejected"
+            and c.get("page") == model["page"] and abs(float(c.get("cut_y", 0)) - cut) < 1)
     dy = pitch * (n + 1)
+    out_cells = [{"column": c["key"], "text": vals[c["key"]], "rect": c["rect"], "origin": c["origin"],
+                  "style": c["style"], "align": c["align"], "min_x": c["min_x"], "max_x": c["max_x"]}
+                 for c in written]
+    x0, x1 = min(c["rect"][0] for c in written), max(c["rect"][2] for c in written)
+    line_values = {r: vals.get(r, "") for r in ("description", "quantity", "unit_price", "amount")}
     return {
-        "id": pdf_engine.new_change_id(), "kind": "add_line", "source": "add_line", "page": table["page"],
-        "rect": [round(x0, 2), round(top(last) + dy, 2), round(x1, 2), round(bottom(last) + dy, 2)],
-        "original_text": "", "new_text": "   ".join(c["text"] for c in cells), "field_label": "New line",
-        "cut_y": round(cut, 2), "pitch": round(pitch, 2), "cells": cells,
-        "line_values": {"description": vals["description"], "quantity": vals["quantity"],
-                        "unit_price": vals["unit_price"], "amount": vals["amount"]},
+        "id": pdf_engine.new_change_id(), "kind": "add_line", "source": "add_line", "page": model["page"],
+        "rect": [round(x0, 2), round(model["top"] + dy, 2), round(x1, 2), round(model["bottom"] + dy, 2)],
+        "original_text": "", "new_text": "   ".join(vals[c["key"]] for c in written), "field_label": "New line",
+        "cut_y": round(cut, 2), "pitch": round(pitch, 2), "cells": out_cells, "line_values": line_values,
+        "values": {c["label"]: vals[c["key"]] for c in written},
         "status": "pending", "needs_review": True, "warnings": [
             "New line: the content under the table moves down to make room. Check the preview."],
     }

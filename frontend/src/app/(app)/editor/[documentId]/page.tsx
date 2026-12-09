@@ -100,6 +100,7 @@ export default function SingleEditorPage() {
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [calcOpen, setCalcOpen] = useState(false);
   const [addLineOpen, setAddLineOpen] = useState(false);
+  const [lineAnchor, setLineAnchor] = useState<{ page: number; rect: number[] } | null>(null);
   const [calcPick, setCalcPick] = useState<PickTarget | null>(null);
   const [calcPicked, setCalcPicked] = useState<Picked | null>(null);
   const [totalsDismissed, setTotalsDismissed] = useState("");
@@ -631,7 +632,7 @@ export default function SingleEditorPage() {
           <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" onClick={() => setCalcOpen(true)} disabled={!ia} title="Invoice calculator: change any figure, totals follow">
             <Calculator /> <span className="hidden sm:inline">Calculator</span>
           </Button>
-          <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" onClick={() => setAddLineOpen(true)} disabled={!ia} title="Add a line under the invoice lines; the totals follow">
+          <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" onClick={() => { setLineAnchor(null); setAddLineOpen(true); }} disabled={!ia} title="Add a line under the table's last line; the totals follow">
             <ListPlus /> <span className="hidden sm:inline">Add line</span>
           </Button>
         </>
@@ -854,8 +855,7 @@ export default function SingleEditorPage() {
       <SignatureDialog open={signatureOpen} onOpenChange={setSignatureOpen} onDone={onSignature} />
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       {ia && !locked && (
-        <AddLineDialog open={addLineOpen} onOpenChange={setAddLineOpen} ia={ia} fieldsKey={fields.length}
-          onSetColumns={can("editor") ? () => { setAddLineOpen(false); setColumnsOpen(true); } : undefined}
+        <AddLineDialog open={addLineOpen} onOpenChange={setAddLineOpen} ia={ia} fieldsKey={fields.length} anchor={lineAnchor}
           onAdded={(it) => { updateItem(it); toast.success("Line added for review. The totals were updated"); setTab("changes"); }} />
       )}
       {ia && !locked && (
@@ -958,6 +958,7 @@ export default function SingleEditorPage() {
                     selection={selection}
                     disabled={locked}
                     scanned={doc.is_scanned}
+                    onAddLine={() => { setLineAnchor({ page: selection.page, rect: selection.rect }); setAddLineOpen(true); }}
                     onSubmit={async (value, mode) => {
                       const before = new Set(changes.map((c) => c.id));
                       const it = await run(() => ia!.addRegion(selection.page, selection.rect, value, mode), "Change added. Review it before saving");
@@ -1188,7 +1189,7 @@ function FieldEditor({ field, existing, onSubmit, disabled }: { field: DetectedF
   );
 }
 
-function AreaEditor({ selection, onSubmit, disabled, scanned }: { selection: { page: number; rect: number[]; text: string; columns?: number; loading?: boolean }; onSubmit: (v: string, mode: string) => Promise<void>; disabled?: boolean; scanned: boolean }) {
+function AreaEditor({ selection, onSubmit, onAddLine, disabled, scanned }: { selection: { page: number; rect: number[]; text: string; columns?: number; loading?: boolean }; onSubmit: (v: string, mode: string) => Promise<void>; onAddLine?: () => void; disabled?: boolean; scanned: boolean }) {
   const [value, setValue] = useState(selection.text);
   const [overlay, setOverlay] = useState(scanned);
   const [busy, setBusy] = useState(false);
@@ -1225,6 +1226,12 @@ function AreaEditor({ selection, onSubmit, disabled, scanned }: { selection: { p
       </div>
       <label className="flex items-center justify-between text-xs">Use overlay instead of native replacement <Switch checked={overlay} onCheckedChange={setOverlay} /></label>
       <Button type="submit" className="w-full" loading={busy} disabled={disabled || selection.loading || value === selection.text}>Add change</Button>
+      {onAddLine && !disabled && selection.text.trim() && (
+        <div className="space-y-1.5 border-t pt-3">
+          <Button type="button" variant="outline" className="w-full" onClick={onAddLine}><ListPlus /> Add a line under this one</Button>
+          <p className="text-[11px] text-muted-foreground">For a table: a new line is written under the selected line in the same font and columns, and what is below moves down.</p>
+        </div>
+      )}
     </form>
   );
 }

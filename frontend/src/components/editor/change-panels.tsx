@@ -20,7 +20,7 @@ const isGraphic = (c: Change) => !!c.kind && c.kind !== "text" && c.kind !== "ad
 const isAddedLine = (c: Change) => c.kind === "add_line";
 const lineSummary = (c: Change) => {
   const v = c.line_values;
-  if (!v) return c.new_text;
+  if (!v || !(v.description || v.amount)) return c.new_text;
   const calc = v.quantity && v.unit_price ? `${v.quantity} × ${v.unit_price} = ` : "";
   return `${v.description} · ${calc}${v.amount}`;
 };
@@ -169,11 +169,12 @@ export function ChangeDetail({
       {isAddedLine(change) && (
         <div className="space-y-2">
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md border bg-muted/40 px-3 py-2 text-sm">
-            {([["Description", "description"], ["Quantity", "quantity"], ["Price", "unit_price"], ["Amount", "amount"]] as const)
-              .filter(([, k]) => change.line_values?.[k])
-              .map(([label, k]) => (<div key={k} className="contents"><dt className="text-muted-foreground">{label}</dt><dd className="font-medium">{change.line_values?.[k]}</dd></div>))}
+            {(change.values ? Object.entries(change.values) : ([["Description", "description"], ["Quantity", "quantity"], ["Price", "unit_price"], ["Amount", "amount"]] as const)
+              .map(([label, k]) => [label, change.line_values?.[k] ?? ""] as [string, string]))
+              .filter(([, v]) => v)
+              .map(([label, v]) => (<div key={label} className="contents"><dt className="text-muted-foreground">{label}</dt><dd className="font-medium">{v}</dd></div>))}
           </dl>
-          <p className="text-xs text-muted-foreground">Written under the last line in the same font and columns; the content below moves down. To change it, delete it and add the line again.</p>
+          <p className="text-xs text-muted-foreground">Written under the table&apos;s line in the same font and columns; the content below moves down. To change it, delete it and add the line again.</p>
         </div>
       )}
       {!isGraphic(change) && !isAddedLine(change) && (<>

@@ -612,25 +612,66 @@ def _field_dicts(db: Session, item: EditingJobItem) -> list[dict]:
             for r in records]
 
 
+class LineAnchor(BaseModel):
+    page: int = Field(ge=0)
+    rect: list[float] = Field(min_length=4, max_length=4)
+
+
 class AddLineIn(BaseModel):
-    description: str = Field(max_length=300)
+    values: dict[str, str] = Field(default_factory=dict)
+    anchor: LineAnchor | None = None
+    # the fixed columns, for older clients
+    description: str = Field(default="", max_length=300)
     quantity: str = Field(default="", max_length=60)
     unit_price: str = Field(default="", max_length=60)
     amount: str = Field(default="", max_length=60)
 
 
+class LineInfoIn(BaseModel):
+    anchor: LineAnchor | None = None
+
+
+_STATEMENT_REFUSAL = ("This looks like a bank statement. Lines can't be added to bank statements: a statement "
+                      "has to match the bank's own records.")
+
+
+def _line_model(db: Session, item: EditingJobItem, anchor: LineAnchor | None):
+    from app.services import line_layout
+
+    pdf, lines = doc_service.lines_for(item.document, editing.base_bytes(item))
+    widths = {p.number: p.rect.width for p in pdf}
+    pdf.close()
+    if line_layout.is_bank_statement(lines):
+        raise HTTPException(400, _STATEMENT_REFUSAL)
+    fields = _field_dicts(db, item)
+    model = calc_service.line_model(lines, widths, fields, anchor.model_dump() if anchor else None)
+    return fields, model
+
+
+def _line_info(db: Session, item: EditingJobItem, anchor: LineAnchor | None) -> dict:
+    try:
+        _fields, model = _line_model(db, item, anchor)
+    except HTTPException as exc:
+        return {"available": False, "reason": exc.detail}
+    if model is None:
+        return {"available": False}
+    return {"available": True, "rows": model.get("rows"), "page": model["page"],
+            "columns": [{"key": c["key"], "role": c["role"], "label": c["label"], "example": c["example"]}
+                        for c in model["cells"]]}
+
+
 @router.get("/{job_id}/items/{item_id}/lines")
 def line_info(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(get_db),
               _: User = Depends(get_current_user)):
-    """Whether a line can be added, and the last line's figures as a model for the form."""
-    item = get_item_or_404(db, get_job_or_404(db, job_id), item_id)
-    table = calc_service.line_table(_field_dicts(db, item))
-    if table is None:
-        return {"available": False}
-    last = table["last"]
-    return {"available": True, "rows": len(table["rows"]),
-            "example": {col: (last.get(ft) or {}).get("value", "") for col, ft in calc_service.LINE_COLS},
-            "columns": [col for col, ft in calc_service.LINE_COLS if ft in last]}
+    """Whether a line can be added, and the columns of the line it copies."""
+    return _line_info(db, get_item_or_404(db, get_job_or_404(db, job_id), item_id), None)
+
+
+@router.post("/{job_id}/items/{item_id}/lines/info")
+def line_info_at(job_id: uuid.UUID, item_id: uuid.UUID, body: LineInfoIn, db: Session = Depends(get_db),
+                 _: User = Depends(get_current_user)):
+    """The same, for a row the user pointed at."""
+    return _line_info(db, get_item_or_404(db, get_job_or_404(db, job_id), item_id), body.anchor)
 
 
 @router.post("/{job_id}/items/{item_id}/lines", response_model=JobItemOut)
@@ -638,9 +679,13 @@ def add_line(job_id: uuid.UUID, item_id: uuid.UUID, body: AddLineIn, db: Session
              _: User = Depends(require_role("editor"))):
     item = _editable_item(db, job_id, item_id)
     changes = list(item.changes or [])
+    fields, model = _line_model(db, item, body.anchor)
+    values = {k: v[:300] for k, v in body.values.items()}
+    for key in ("description", "quantity", "unit_price", "amount"):
+        if getattr(body, key) and key not in values:
+            values[key] = getattr(body, key)
     try:
-        change = calc_service.add_line_change(_field_dicts(db, item), changes, body.description,
-                                              body.quantity, body.unit_price, body.amount)
+        change = calc_service.add_line_change(fields, changes, model, values)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     _save_and_sync(db, item, changes + [change])

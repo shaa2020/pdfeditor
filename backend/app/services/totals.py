@@ -197,7 +197,20 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
     pct_f = _best(fields, "vat_percentage")
 
     # 2. subtotal = sum of line amounts
-    lines_edited = line_amounts and (any(str(a["id"]) in edited for a in line_amounts) or bool(added_amounts))
+    amounts_edited = bool(line_amounts) and any(str(a["id"]) in edited for a in line_amounts)
+    if added_amounts and not amounts_edited:
+        # only new lines: the subtotal grows by their amounts, whatever the lines above add up to
+        target = subtotal_f or (total_f if not vat_f else None)
+        if target:
+            before = amount(str(target["id"]), original=True)
+            if before is not None:
+                word = "subtotal" if target is subtotal_f else "total"
+                propose(target, before + sum(added_amounts),
+                        f"{by_id[str(target['id'])]['value']} + {len(added_amounts)} new line(s)",
+                        f"Previous {word} + new lines")
+        else:
+            notes.append("No subtotal was recognised, so the totals can't be updated for the new line.")
+    lines_edited = amounts_edited
     if lines_edited and not subtotal_f:
         notes.append("No subtotal was recognised, so the totals can't be recalculated from the lines.")
     if subtotal_f and lines_edited:

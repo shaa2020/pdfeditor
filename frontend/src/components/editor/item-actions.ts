@@ -1,5 +1,5 @@
 import { api } from "@/lib/api";
-import type { ApprovalState, CalcCellOut, CalcSheet, Change, ItemCalculation, ItemChecks, JobDetail, JobItem, LineInfo, StampColor, StyleOverride, TotalsProposal } from "@/lib/types";
+import type { ApprovalState, CalcCellOut, CalcSheet, Change, ItemCalculation, ItemChecks, JobDetail, JobItem, LineAnchor, LineInfo, StampColor, StyleOverride, TotalsProposal } from "@/lib/types";
 
 /** API helpers for editing a single job item (single editor and bulk review share them). */
 export function itemApi(jobId: string, itemId: string) {
@@ -30,8 +30,8 @@ export function itemApi(jobId: string, itemId: string) {
     image: (page: number, rect: number[], dataUrl: string, opts: { cover?: boolean; label?: string } = {}) =>
       api.post<JobItem>(`${base}/changes/image`, { page, rect, data_url: dataUrl, cover: !!opts.cover, label: opts.label ?? "Image" }),
     lineInfo: () => api.get<LineInfo>(`${base}/lines`),
-    addLine: (body: { description: string; quantity: string; unit_price: string; amount: string }) =>
-      api.post<JobItem>(`${base}/lines`, body),
+    lineInfoAt: (anchor: LineAnchor) => api.post<LineInfo>(`${base}/lines/info`, { anchor }),
+    addLine: (body: { values: Record<string, string>; anchor?: LineAnchor }) => api.post<JobItem>(`${base}/lines`, body),
     replace: (changes: Change[]) => api.put<JobItem>(`${base}/changes`, { changes }),
     totals: () => api.get<TotalsProposal[]>(`${base}/totals`),
     applyTotals: () => api.post<JobItem>(`${base}/changes/totals`),

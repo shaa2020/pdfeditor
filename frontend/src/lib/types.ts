@@ -240,6 +240,8 @@ export interface Change {
   kind?: "text" | "whiteout" | "image" | "stamp" | "add_line";
   /** for a line added under the invoice table */
   line_values?: { description: string; quantity: string; unit_price: string; amount: string };
+  /** every column of an added line, by its title */
+  values?: Record<string, string>;
   style_override?: StyleOverride | null;
   /** "totals" for figures calculated by the totals helper */
   auto?: string;
@@ -485,6 +487,8 @@ export interface TextLine {
   confidence: number | null;
 }
 
+export type LineAnchor = { page: number; rect: number[] };
+export type LineColumn = { key: string; role: "description" | "quantity" | "unit_price" | "amount" | null; label: string; example: string };
 export type LineInfo =
-  | { available: false }
-  | { available: true; rows: number; columns: string[]; example: { description: string; quantity: string; unit_price: string; amount: string } };
+  | { available: false; reason?: string }
+  | { available: true; rows: number | null; page: number; columns: LineColumn[] };

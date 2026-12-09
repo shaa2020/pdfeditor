@@ -68,3 +68,77 @@ def test_moved_totals_are_shown_where_they_are_now(client):
     total = next(c for c in changes if c.get("auto") == "totals" and c["field_label"] == "Total")
     results = {r["id"]: r for r in client.get(f"{base}/preview-results").json()}
     assert results[total["id"]]["inserted_rect"][1] > total["rect"][1] + 5
+
+
+def _table_pdf(rows, title="Pakbon", total=None, extra=None) -> bytes:
+    """A plain table without invoice words: description, quantity, price, amount."""
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    page.insert_text((50, 60), title, fontsize=14)
+    y = 120
+    for x, h in ((50, "Omschrijving"), (300, "Aantal"), (380, "Prijs"), (480, "Bedrag")):
+        page.insert_text((x, y), h, fontsize=10, fontname="hebo")
+    for desc, qty, price, amt in rows:
+        y += 16
+        page.insert_text((50, y), desc, fontsize=10)
+        for right, text in ((330, qty), (420, price), (530, amt)):
+            w = pymupdf.get_text_length(text, fontsize=10)
+            page.insert_text((right - w, y), text, fontsize=10)
+    if total:
+        w = pymupdf.get_text_length(total, fontsize=10)
+        page.insert_text((380, y + 40), "Totaal", fontsize=10)
+        page.insert_text((530 - w, y + 40), total, fontsize=10)
+    if extra:
+        page.insert_text((50, 800), extra, fontsize=8)
+    return pdf.tobytes()
+
+
+def test_table_found_from_the_layout(client):
+    data = _table_pdf([("Schroeven 4x40", "10", "0.25", "2.50"), ("Pluggen 6mm", "20", "0.10", "2.00")],
+                      total="4.50", extra="Bedankt voor uw bestelling")
+    _doc, _job_, base = _job(client, data, "addline-layout.pdf")
+    info = client.get(f"{base}/lines").json()
+    assert info["available"], info
+    roles = {c["role"]: c for c in info["columns"]}
+    assert roles["amount"]["label"] == "Bedrag" and roles["quantity"]["example"] == "20"
+    r = client.post(f"{base}/lines", json={"values": {"description": "Ringen", "quantity": "5", "unit_price": "0.2"}})
+    assert r.status_code == 200, r.text
+    line = next(c for c in r.json()["changes"] if c["kind"] == "add_line")
+    assert line["line_values"]["amount"] == "1.00" and line["line_values"]["unit_price"] == "0.20"
+    pdf = _preview(client, base)
+    ringen, totaal = _words(pdf, "Ringen")[0], _words(pdf, "Totaal")[0]
+    assert ringen[3] < totaal[1] and abs(ringen[3] - _words(pdf, "Pluggen")[0][3] - 16) < 2
+    assert _words(pdf, "Bedankt")[0][1] > 790  # the footer stays where it was
+
+
+def test_add_a_line_under_a_row_the_user_points_at(client):
+    data = _table_pdf([("Schroeven", "10", "0.25", "2.50"), ("Pluggen", "20", "0.10", "2.00")])
+    _doc, _job_, base = _job(client, data, "addline-anchor.pdf")
+    anchor = {"page": 0, "rect": [40, 126, 560, 140]}  # over the first row
+    info = client.post(f"{base}/lines/info", json={"anchor": anchor}).json()
+    assert info["available"] and next(c for c in info["columns"] if c["role"] == "description")["example"] == "Schroeven"
+    r = client.post(f"{base}/lines", json={"anchor": anchor, "values": {"description": "Ringen", "amount": "1"}})
+    assert r.status_code == 200, r.text
+    pdf = _preview(client, base)
+    assert _words(pdf, "Schroeven")[0][1] < _words(pdf, "Ringen")[0][1] < _words(pdf, "Pluggen")[0][1]
+
+
+def test_other_columns_are_copied_as_typed(client):
+    _doc, _job_, base = _job(client, make_pieces_and_kg_invoice(), "addline-btw.pdf")
+    info = client.get(f"{base}/lines").json()
+    btw = next(c for c in info["columns"] if c["label"] == "BTW")
+    r = client.post(f"{base}/lines", json={"values": {"description": "Extra", "quantity": "1", "unit_price": "5",
+                                                       btw["key"]: "Laag"}})
+    assert r.status_code == 200, r.text
+    pdf = _preview(client, base)
+    assert len(_words(pdf, "Laag")) == 6  # 4 lines + the VAT line + the new line
+
+
+def test_no_lines_on_bank_statements(client):
+    data = _table_pdf([("Betaling Albert Heijn", "1", "12.50", "12.50")], title="Rekeningafschrift",
+                      extra="Beginsaldo 100,00")
+    _doc, _job_, base = _job(client, data, "addline-statement.pdf")
+    info = client.get(f"{base}/lines").json()
+    assert not info["available"] and "bank statement" in info["reason"]
+    r = client.post(f"{base}/lines", json={"values": {"description": "x", "amount": "1"}})
+    assert r.status_code == 400
