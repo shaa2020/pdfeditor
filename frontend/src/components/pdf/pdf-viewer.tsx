@@ -59,6 +59,19 @@ export interface PdfViewerProps {
   toolbarExtra?: React.ReactNode;
   className?: string;
   minHeight?: number;
+  /** Narrow pane: icon-only buttons, fewer controls. */
+  compact?: boolean;
+  /** A slim strip under the toolbar, e.g. a hint about what this pane shows. */
+  notice?: React.ReactNode;
+  /** Show only the title bar; page, zoom and selection are driven from outside. */
+  hideToolbar?: boolean;
+  /** Controlled "select area" mode. */
+  selecting?: boolean;
+  onSelectingChange?: (selecting: boolean) => void;
+  /** Reports the page count and the rendered scale (for an external toolbar). */
+  onViewInfo?: (info: { numPages: number; scale: number }) => void;
+  /** Right side of the title bar when the toolbar is hidden. */
+  titleExtra?: React.ReactNode;
 }
 
 export function PdfViewer({
@@ -77,6 +90,13 @@ export function PdfViewer({
   toolbarExtra,
   className,
   minHeight = 480,
+  compact,
+  notice,
+  hideToolbar,
+  selecting: controlledSelecting,
+  onSelectingChange,
+  onViewInfo,
+  titleExtra,
 }: PdfViewerProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -90,7 +110,13 @@ export function PdfViewer({
   const [viewport, setViewport] = useState<PageViewport | null>(null);
   const [containerSize, setContainerSize] = useState({ w: 800, h: 800 });
   const [fullscreen, setFullscreen] = useState(false);
-  const [selecting, setSelecting] = useState(false);
+  const [internalSelecting, setInternalSelecting] = useState(false);
+  const selecting = controlledSelecting ?? internalSelecting;
+  const setSelecting = (v: boolean | ((s: boolean) => boolean)) => {
+    const next = typeof v === "function" ? v(selecting) : v;
+    if (onSelectingChange) onSelectingChange(next);
+    else setInternalSelecting(next);
+  };
   const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
 
   const page = controlledPage ?? internalPage;
@@ -200,7 +226,10 @@ export function PdfViewer({
       renderTask.current = task;
       try {
         await task.promise;
-        if (!cancelled) setViewport(vp);
+        if (!cancelled) {
+          setViewport(vp);
+          onViewInfo?.({ numPages: pdf.numPages, scale: vp.scale });
+        }
       } catch {
         /* cancelled */
       }
@@ -208,6 +237,7 @@ export function PdfViewer({
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pdf, page, zoom.mode, zoom.scale, containerSize.w, containerSize.h]);
 
   // ---- fullscreen
@@ -251,6 +281,12 @@ export function PdfViewer({
 
   return (
     <div ref={wrapperRef} className={cn("flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-card", fullscreen && "rounded-none", className)}>
+      {hideToolbar ? (
+        <div className="flex h-10 items-center gap-2 border-b px-3">
+          <div className="min-w-0 flex-1 truncate text-sm font-medium">{title}</div>
+          {titleExtra}
+        </div>
+      ) : (
       <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1.5">
         {title && <div className="mr-2 min-w-0 truncate px-1 text-sm font-medium max-sm:basis-full max-sm:pb-0.5">{title}</div>}
         <div className="flex items-center">
@@ -266,18 +302,18 @@ export function PdfViewer({
         </div>
         <div className="mx-1 h-5 w-px bg-border" />
         <Tooltip content="Zoom out"><Button variant="ghost" size="icon-sm" onClick={() => zoomBy(1 / 1.2)} aria-label="Zoom out"><ZoomOut /></Button></Tooltip>
-        <span className="hidden w-11 text-center text-xs tabular-nums text-muted-foreground sm:inline">{Math.round(currentScale * 100)}%</span>
+        <span className={cn("hidden w-11 text-center text-xs tabular-nums text-muted-foreground sm:inline", compact && "sm:hidden 2xl:inline")}>{Math.round(currentScale * 100)}%</span>
         <Tooltip content="Zoom in"><Button variant="ghost" size="icon-sm" onClick={() => zoomBy(1.2)} aria-label="Zoom in"><ZoomIn /></Button></Tooltip>
         <Tooltip content="Fit to width">
           <Button variant={zoom.mode === "fit-width" ? "secondary" : "ghost"} size="icon-sm" onClick={() => setZoom({ mode: "fit-width", scale: 1 })} aria-label="Fit to width"><MoveHorizontal /></Button>
         </Tooltip>
         <Tooltip content="Fit to page">
-          <Button className="max-sm:hidden" variant={zoom.mode === "fit-page" ? "secondary" : "ghost"} size="icon-sm" onClick={() => setZoom({ mode: "fit-page", scale: 1 })} aria-label="Fit to page"><Expand /></Button>
+          <Button className={cn("max-sm:hidden", compact && "hidden 2xl:inline-flex")} variant={zoom.mode === "fit-page" ? "secondary" : "ghost"} size="icon-sm" onClick={() => setZoom({ mode: "fit-page", scale: 1 })} aria-label="Fit to page"><Expand /></Button>
         </Tooltip>
         {selectable && (
           <Tooltip content="Select an area on the page to replace its text">
-            <Button variant={selecting ? "default" : "ghost"} size="sm" className="h-7" onClick={() => setSelecting((s) => !s)}>
-              <Crop /> Select area
+            <Button variant={selecting ? "default" : "ghost"} size="sm" className="h-7" onClick={() => setSelecting((s) => !s)} aria-label="Select area">
+              <Crop /> <span className={cn(compact && "hidden 2xl:inline")}>Select area</span>
             </Button>
           </Tooltip>
         )}
@@ -289,13 +325,15 @@ export function PdfViewer({
           </Button>
         </Tooltip>
       </div>
+      )}
+      {notice && !selectionActive && <div className="border-b bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">{notice}</div>}
       {selectionActive && (
         <div className="flex items-center justify-between gap-2 border-b bg-primary/10 px-3 py-1.5 text-xs text-primary">
           <span>Drag a box over the text you want to replace (touch: drag with one finger).</span>
           <button type="button" className="font-medium underline" onClick={() => setSelecting(false)}>Cancel</button>
         </div>
       )}
-      <div ref={scrollRef} className="relative flex-1 overflow-auto bg-[color-mix(in_oklab,var(--muted)_70%,var(--background))]" style={{ minHeight: fullscreen ? undefined : `min(${minHeight}px, 72dvh)` }}>
+      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto bg-[color-mix(in_oklab,var(--muted)_70%,var(--background))]" style={{ minHeight: fullscreen ? undefined : `min(${minHeight}px, 72dvh)` }}>
         {loading && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-muted/40">
             <Spinner className="h-6 w-6" />

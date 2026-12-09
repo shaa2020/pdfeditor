@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
-import { ArrowLeft, CheckCircle2, Columns2, Download, Eye, FileSearch, ListChecks, Pencil, Plus, Replace, Save, ScanLine, Search, Type } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Columns2, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, Maximize2, Minimize2, MoveHorizontal, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type } from "lucide-react";
 import { api, download, fileUrl } from "@/lib/api";
 import { isStaleAnalysis } from "@/lib/format";
 import { driveOcr } from "@/lib/ocr";
@@ -13,7 +13,7 @@ import { useAuth } from "@/components/auth-provider";
 import { ErrorBox, Notice, StatusBadge, ValidationList } from "@/components/common";
 import { ChangeDetail, ChangeList, DecisionBar } from "@/components/editor/change-panels";
 import { changeTone, changesKey, itemApi } from "@/components/editor/item-actions";
-import { CompareViewer, PdfViewer, type Highlight } from "@/components/pdf/pdf-viewer";
+import { PdfViewer, type Highlight, type ZoomState } from "@/components/pdf/pdf-viewer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -28,8 +28,6 @@ type Selection =
   | { kind: "area"; page: number; rect: number[]; text: string; columns?: number; loading?: boolean }
   | null;
 
-type ViewMode = "original" | "preview" | "compare";
-
 export default function SingleEditorPage() {
   const { documentId } = useParams<{ documentId: string }>();
   const { can } = useAuth();
@@ -42,13 +40,26 @@ export default function SingleEditorPage() {
   const [ocr, setOcr] = useState<{ done: number; total: number } | null>(null);
   const ocrBusy = ocr !== null;
   const detailRef = useRef<HTMLDivElement>(null);
+  const [tab, setTab] = useState("edit");
   // Below the lg breakpoint the panels are stacked: bring the editor panel into
   // view when a field, line or area is picked, so it's obvious what to do next.
   useEffect(() => {
+    if (selection) setTab("edit");
     if (!selection || window.matchMedia("(min-width: 1024px)").matches) return;
     detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [selection]);
-  const [view, setView] = useState<ViewMode>("original");
+  const [split, setSplit] = useState(true); // desktop: original and preview side by side
+  const [single, setSingle] = useState<"original" | "preview">("original"); // phones, or one large page
+  const [focus, setFocus] = useState(false);
+  const [zoom, setZoom] = useState<ZoomState>({ mode: "fit-width", scale: 1 });
+  const [selecting, setSelecting] = useState(false);
+  const [viewInfo, setViewInfo] = useState({ numPages: 0, scale: 1 });
+  useEffect(() => {
+    if (!focus) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !document.fullscreenElement && setFocus(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [focus]);
   const [page, setPage] = useState(0);
   const [results, setResults] = useState<ChangeResult[]>([]);
   const [saving, setSaving] = useState(false);
@@ -149,7 +160,8 @@ export default function SingleEditorPage() {
       const j = await api.post<JobDetail>(`/jobs/${job.id}/items/${item.id}/commit`);
       setJob(j);
       setDoc(await api.get<DocumentDetail>(`/documents/${documentId}`));
-      setView("compare");
+      setSplit(true);
+      setSingle("preview");
       toast.success("Edited PDF saved as a new version");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Saving failed");
@@ -219,25 +231,125 @@ export default function SingleEditorPage() {
   const previewSrc = ia ? ia.previewUrl(key) : null;
   const resultVersion = item?.result_version_id ? doc.versions.find((v) => v.id === item.result_version_id) : undefined;
 
+  const total = changes.length;
+  const flagged = changes.filter((c) => c.status === "pending" && c.needs_review).length;
+  const savedSrc = completed && item?.result_version_id ? fileUrl(doc.id, { versionId: item.result_version_id }) : null;
+  const rightSrc = savedSrc ?? (total ? previewSrc : originalSrc);
+  const paneHeight = focus ? "lg:h-[calc(100dvh-160px)]" : "lg:h-[calc(100dvh-258px)]";
+  const zoomBy = (f: number) => setZoom({ mode: "custom", scale: Math.max(0.25, Math.min(5, viewInfo.scale * f)) });
+  const canSelect = !completed && (split || single === "original");
+  const toolbar = (
+    <div className="flex items-center gap-1 rounded-xl border bg-card px-2 py-1">
+      <Button variant="ghost" size="icon-sm" onClick={() => setPage(Math.max(0, page - 1))} disabled={page <= 0} aria-label="Previous page"><ChevronLeft /></Button>
+      <span className="min-w-14 text-center text-xs tabular-nums text-muted-foreground">{viewInfo.numPages ? `${page + 1} / ${viewInfo.numPages}` : "–"}</span>
+      <Button variant="ghost" size="icon-sm" onClick={() => setPage(Math.min(viewInfo.numPages - 1, page + 1))} disabled={page >= viewInfo.numPages - 1} aria-label="Next page"><ChevronRight /></Button>
+      <div className="mx-1 h-5 w-px bg-border" />
+      <Button variant="ghost" size="icon-sm" onClick={() => zoomBy(1 / 1.2)} aria-label="Zoom out" title="Zoom out"><ZoomOut /></Button>
+      <span className="hidden w-11 text-center text-xs tabular-nums text-muted-foreground sm:inline">{Math.round(viewInfo.scale * 100)}%</span>
+      <Button variant="ghost" size="icon-sm" onClick={() => zoomBy(1.2)} aria-label="Zoom in" title="Zoom in"><ZoomIn /></Button>
+      <Button variant={zoom.mode === "fit-width" ? "secondary" : "ghost"} size="icon-sm" onClick={() => setZoom({ mode: "fit-width", scale: 1 })} aria-label="Fit to width" title="Fit to width"><MoveHorizontal /></Button>
+      <Button variant={zoom.mode === "fit-page" ? "secondary" : "ghost"} size="icon-sm" className="max-sm:hidden" onClick={() => setZoom({ mode: "fit-page", scale: 1 })} aria-label="Fit to page" title="Fit whole page"><Expand /></Button>
+      <div className="flex-1" />
+      {canSelect && (
+        <Button variant={selecting ? "default" : "outline"} size="sm" className="h-7" onClick={() => setSelecting((v) => !v)} title="Drag a box over any text on the original page to replace it">
+          <Crop /> {selecting ? "Drag on the original…" : "Select area"}
+        </Button>
+      )}
+    </div>
+  );
+  const showOriginal = split ? (single === "original" ? "" : "max-lg:hidden") : single === "original" ? "" : "hidden";
+  const showPreview = split ? (single === "preview" ? "" : "max-lg:hidden") : single === "preview" ? "" : "hidden";
+  const openChanges = () => setTab("changes");
+
+  const originalPane = (
+    <PdfViewer
+      className={cn(paneHeight, showOriginal)}
+      hideToolbar
+      src={originalSrc}
+      selecting={selecting}
+      onSelectingChange={setSelecting}
+      onViewInfo={setViewInfo}
+      title={<span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-muted-foreground/50" /> Original</span>}
+      highlights={originalHighlights}
+      onHighlightClick={onHighlight}
+      selectable={!completed}
+      onSelectArea={onSelectArea}
+      page={page}
+      onPageChange={setPage}
+      zoom={zoom}
+      onZoomChange={setZoom}
+      minHeight={520}
+      titleExtra={!completed && !total ? <span className="hidden truncate text-xs text-muted-foreground xl:inline">Click a highlighted value to edit it</span> : undefined}
+    />
+  );
+  const previewPane = (
+    <PdfViewer
+      className={cn(paneHeight, showPreview)}
+      hideToolbar
+      src={rightSrc}
+      onViewInfo={split || single === "preview" ? setViewInfo : undefined}
+      reloadKey={savedSrc ? item?.result_version_id ?? "" : key}
+      title={
+        <span className="inline-flex items-center gap-1.5">
+          <span className={cn("h-2 w-2 rounded-full", savedSrc ? "bg-success" : total ? "bg-highlight" : "bg-muted-foreground/30")} />
+          {savedSrc ? "Saved result" : "Edited preview"}
+          {!savedSrc && total > 0 && <Badge variant="muted" className="px-1.5 py-0 text-[10px]">Live</Badge>}
+        </span>
+      }
+      highlights={savedSrc ? [] : previewHighlights}
+      onHighlightClick={onHighlight}
+      page={page}
+      onPageChange={setPage}
+      zoom={zoom}
+      onZoomChange={setZoom}
+      minHeight={520}
+      titleExtra={!savedSrc && !total ? <span className="hidden truncate text-xs text-muted-foreground xl:inline">Edits appear here as you add them</span> : undefined}
+    />
+  );
+
   return (
-    <div className="mx-auto max-w-[1600px]">
+    <div className={cn("mx-auto max-w-[1800px]", focus && "fixed inset-0 z-50 max-w-none overflow-y-auto bg-background p-3 sm:p-4")}>
       {/* header */}
-      <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-end">
+      <div className="mb-3 flex flex-col gap-3 lg:flex-row lg:items-center">
         <div className="min-w-0 flex-1">
-          <Link href={`/documents/${doc.id}`} className="mb-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> Document details</Link>
-          <h1 className="truncate text-[22px] font-bold tracking-[-0.02em] sm:text-[26px]">{doc.filename}</h1>
+          {!focus && <Link href={`/documents/${doc.id}`} className="mb-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> Document details</Link>}
+          <h1 className={cn("truncate font-bold tracking-[-0.02em]", focus ? "text-lg" : "text-[22px] sm:text-[26px]")}>{doc.filename}</h1>
           <div className="mt-0.5 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             {doc.company?.name ?? "Unassigned"}, {doc.page_count} {doc.page_count === 1 ? "page" : "pages"} <StatusBadge status={doc.status} />
           </div>
         </div>
-        <div className="sticky top-14 z-10 -mx-4 flex items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur md:static md:mx-0 md:border-0 md:bg-transparent md:p-0">
-          <div className="grid flex-1 grid-cols-3 rounded-xl border bg-card p-1 md:inline-flex md:flex-none" role="tablist" aria-label="View">
-            {([["original", "Original", "Original", Eye], ["preview", "Edited preview", "Preview", FileSearch], ["compare", "Side by side", "Compare", Columns2]] as const).map(([v, label, short, Icon]) => (
-              <Button key={v} role="tab" aria-selected={view === v} size="sm" variant="ghost" className={cn("h-8 gap-1.5 px-2 md:h-7 md:px-3", view === v && "bg-accent text-accent-foreground")} onClick={() => setView(v)} disabled={v !== "original" && !changes.length && !completed}>
-                <Icon /> <span className="lg:hidden">{short}</span><span className="hidden lg:inline">{label}</span>
+        <div className="sticky top-14 z-10 -mx-4 flex flex-wrap items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur md:static md:mx-0 md:border-0 md:bg-transparent md:p-0">
+          {/* phones and tablets: one page at a time */}
+          <div className="grid flex-1 grid-cols-2 rounded-xl border bg-card p-1 lg:hidden" role="tablist" aria-label="View">
+            {([["original", "Original", Eye], ["preview", savedSrc ? "Saved" : "Preview", FileSearch]] as const).map(([v, label, Icon]) => (
+              <Button key={v} role="tab" aria-selected={single === v} size="sm" variant="ghost" className={cn("h-8 gap-1.5", single === v && "bg-accent text-accent-foreground")} onClick={() => setSingle(v)}>
+                <Icon /> {label}
+                {v === "preview" && total > 0 && !savedSrc && <span className="rounded-full bg-highlight px-1.5 text-[10px] font-semibold text-highlight-foreground">{total}</span>}
               </Button>
             ))}
           </div>
+          {/* desktop: side by side, or one large page */}
+          <div className="hidden rounded-xl border bg-card p-1 lg:inline-flex" role="tablist" aria-label="Layout">
+            {([["split", "Side by side", Columns2], ["original", "Original", Eye], ["preview", savedSrc ? "Saved result" : "Preview", FileSearch]] as const).map(([v, label, Icon]) => {
+              const active = v === "split" ? split : !split && single === v;
+              return (
+                <Button key={v} role="tab" aria-selected={active} size="sm" variant="ghost" className={cn("h-7 gap-1.5 px-3", active && "bg-accent text-accent-foreground")}
+                  onClick={() => { if (v === "split") setSplit(true); else { setSplit(false); setSingle(v); } }}>
+                  <Icon /> {label}
+                </Button>
+              );
+            })}
+          </div>
+          {total > 0 && !completed && (
+            <button type="button" onClick={openChanges} className="hidden items-center gap-1.5 rounded-xl border bg-card px-3 py-1.5 text-xs font-medium hover:bg-accent sm:inline-flex" title="Review changes">
+              {pending > 0 ? <span className="h-2 w-2 rounded-full bg-highlight" /> : <CheckCircle2 className="h-3.5 w-3.5 text-success" />}
+              {pending > 0 ? `${pending} to review` : `${approved} approved`}
+              {flagged > 0 && <span className="text-destructive">· {flagged} flagged</span>}
+            </button>
+          )}
+          <Button variant="outline" size="icon" className="hidden lg:inline-flex" onClick={() => setFocus((f) => !f)} aria-label={focus ? "Exit focus mode" : "Focus mode"} title={focus ? "Exit focus mode (Esc)" : "Focus mode: hide the menu and use the whole screen"}>
+            {focus ? <Minimize2 /> : <Maximize2 />}
+          </Button>
           {!completed && (
             <Button onClick={save} loading={saving} disabled={!approved || pending > 0} title={pending ? "Approve or reject all pending changes first" : undefined}>
               <Save /> <span className="hidden sm:inline">Save edited PDF</span><span className="sm:hidden">Save</span>
@@ -255,12 +367,12 @@ export default function SingleEditorPage() {
           )} You can still select an area manually; replacements on scanned pages are placed as overlays.
         </Notice>
       )}
-      {doc.ocr_done && (
+      {doc.ocr_done && !focus && (
         <Notice className="mb-3">Text on this document was recognised with OCR ({doc.ocr_summary?.average_confidence}% average confidence). Check every detected value; replacements are placed as overlays.</Notice>
       )}
 
       {completed && item && (
-        <Card className="mb-4 border-success/40 bg-success/5 p-4">
+        <Card className="mb-3 border-success/40 bg-success/5 p-4">
           <div className="flex flex-col gap-3 md:flex-row md:items-center">
             <CheckCircle2 className="h-6 w-6 text-success" />
             <div className="flex-1">
@@ -270,83 +382,22 @@ export default function SingleEditorPage() {
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" onClick={() => download(fileUrl(doc.id, { versionId: item.result_version_id!, download: true }), doc.filename).catch((e) => toast.error(e.message))}><Download /> Download edited PDF</Button>
               <Button variant="outline" onClick={() => download(fileUrl(doc.id, { which: "original", download: true }), doc.filename).catch((e) => toast.error(e.message))}><Download /> Original</Button>
-              <Button onClick={() => { setJob(null); setSelection(null); setView("original"); setStartKey((k) => k + 1); }}><Pencil /> Edit again</Button>
+              <Button onClick={() => { setJob(null); setSelection(null); setSplit(true); setSingle("original"); setStartKey((k) => k + 1); }}><Pencil /> Edit again</Button>
             </div>
           </div>
           {item.validation && <div className="mt-3"><ValidationList issues={item.validation} compact /></div>}
         </Card>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[300px_minmax(0,1fr)_340px]">
-        {/* left panel */}
-        <Card className="order-3 flex max-h-[70dvh] flex-col overflow-hidden lg:order-2 lg:max-h-[calc(100dvh-170px)] xl:order-1">
-          <Tabs defaultValue="fields" className="flex min-h-0 flex-1 flex-col">
-            <TabsList className="m-2 grid h-auto grid-cols-4 overflow-visible">
-              <TabsTrigger value="fields" title="Detected fields" className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]"><ListChecks className="!size-4" /> Fields</TabsTrigger>
-              <TabsTrigger value="text" title="All text" className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]"><Type className="!size-4" /> Text</TabsTrigger>
-              <TabsTrigger value="replace" title="Search and replace" className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]"><Replace className="!size-4" /> Replace</TabsTrigger>
-              <TabsTrigger value="changes" title="Changes" className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]">
-                <span className={cn("flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums", changes.length ? "bg-highlight text-highlight-foreground" : "bg-foreground/10")}>{changes.length}</span> Changes
-              </TabsTrigger>
-            </TabsList>
-            <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-              <TabsContent value="fields" className="mt-0">
-                <FieldPanel fields={fields} changes={changes} selectedId={selection?.kind === "field" ? selection.field.id : null} onSelect={(f) => { setSelection({ kind: "field", field: f }); setPage(f.page); }} />
-              </TabsContent>
-              <TabsContent value="text" className="mt-0">
-                <TextPanel lines={lines} onSelect={(l) => { setPage(l.page); setSelection({ kind: "area", page: l.page, rect: [l.bbox[0] - 0.5, l.bbox[1] - 0.5, l.bbox[2] + 0.5, l.bbox[3] + 0.5], text: l.text }); }} />
-              </TabsContent>
-              <TabsContent value="replace" className="mt-0">
-                <FindReplacePanel disabled={completed || !ia} onSubmit={async (body) => { const it = await run(() => ia!.findReplace(body)); if (it) toast.success(`${it.changes.length - changes.length} match(es) added for review`); }} />
-              </TabsContent>
-              <TabsContent value="changes" className="mt-0">
-                <ChangeList changes={changes} activeId={activeChange?.id} readOnly={completed} onSelect={(c) => { setSelection({ kind: "change", id: c.id }); setPage(c.page); }} onDecide={(c, s) => run(() => ia!.update(c.id, { status: s }))} />
-              </TabsContent>
-            </div>
-          </Tabs>
-        </Card>
-
-        {/* viewer */}
-        <div className="order-1 min-w-0 space-y-2 lg:row-span-2 xl:order-2 xl:row-span-1">
-          {changes.length > 0 && !completed && (
-            <Card className="px-3 py-2">
-              <DecisionBar
-                changes={changes}
-                busy={busy}
-                onApproveUnflagged={() => run(() => ia!.decide("approved", { only_unflagged: true }))}
-                onApproveAll={() => run(() => ia!.decide("approved"))}
-                onRejectAll={() => run(() => ia!.decide("rejected", { change_ids: changes.filter((c) => c.status === "pending").map((c) => c.id) }))}
-              />
-            </Card>
-          )}
-          {view === "compare" ? (
-            <CompareViewer
-              minHeight={680}
-              left={{ src: originalSrc, title: "Original", highlights: originalHighlights.filter((h) => h.id.startsWith("c:")), onHighlightClick: onHighlight }}
-              right={{
-                src: completed && item?.result_version_id ? fileUrl(doc.id, { versionId: item.result_version_id }) : previewSrc,
-                reloadKey: completed ? item?.result_version_id ?? "" : key,
-                title: completed ? "Saved result" : "Edited preview",
-                highlights: previewHighlights,
-                onHighlightClick: onHighlight,
-              }}
-            />
-          ) : view === "preview" ? (
-            <PdfViewer src={previewSrc} reloadKey={key} title="Edited preview (pending + approved changes)" highlights={previewHighlights} onHighlightClick={onHighlight} page={page} onPageChange={setPage} minHeight={720} />
-          ) : (
-            <PdfViewer
-              src={originalSrc}
-              title="Original"
-              highlights={originalHighlights}
-              onHighlightClick={onHighlight}
-              selectable={!completed}
-              onSelectArea={onSelectArea}
-              page={page}
-              onPageChange={setPage}
-              minHeight={720}
-            />
-          )}
-          <div className="flex flex-wrap gap-3 px-1 text-[11px] text-muted-foreground">
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_380px]">
+        {/* pages */}
+        <div className="min-w-0 space-y-2">
+          {toolbar}
+          <div className={cn("grid gap-3", split && "lg:grid-cols-2")}>
+            {originalPane}
+            {previewPane}
+          </div>
+          <div className="flex flex-wrap gap-x-3 gap-y-1 px-1 text-[11px] text-muted-foreground">
             <Legend className="border-sky-500 bg-sky-400/20" label="Detected field" />
             <Legend className="border-amber-500 bg-amber-400/25" label="Pending change" />
             <Legend className="border-red-500 bg-red-500/20" label="Needs review" />
@@ -355,49 +406,90 @@ export default function SingleEditorPage() {
           </div>
         </div>
 
-        {/* right panel */}
-        <Card ref={detailRef} className="order-2 scroll-mt-32 p-4 lg:order-3 lg:max-h-[calc(100dvh-170px)] lg:overflow-y-auto md:scroll-mt-6">
-          {!item ? (
-            <Spinner />
-          ) : selection?.kind === "change" && activeChange ? (
-            <ChangeDetail jobId={job!.id} itemId={item.id} change={activeChange} result={resultFor(activeChange.id)} onUpdated={updateItem} readOnly={completed} />
-          ) : selection?.kind === "field" ? (
-            <FieldEditor
-              field={selection.field}
-              existing={changes.find((c) => (c as Change & { field_id?: string }).field_id === selection.field.id)}
-              disabled={completed}
-              onSubmit={async (value) => {
-                const it = await run(() => ia!.addField(selection.field.id, value), "Change added. Review it before saving");
-                const created = it?.changes.find((c) => (c as Change & { field_id?: string }).field_id === selection.field.id);
-                if (created) setSelection({ kind: "change", id: created.id });
-              }}
-            />
-          ) : selection?.kind === "area" ? (
-            <AreaEditor
-              selection={selection}
-              disabled={completed}
-              scanned={doc.is_scanned}
-              onSubmit={async (value, mode) => {
-                const before = new Set(changes.map((c) => c.id));
-                const it = await run(() => ia!.addRegion(selection.page, selection.rect, value, mode), "Change added. Review it before saving");
-                const created = it?.changes.find((c) => !before.has(c.id));
-                if (created) setSelection({ kind: "change", id: created.id });
-              }}
-            />
-          ) : (
-            <div className="space-y-4 text-sm">
-              <div className="font-semibold">How to edit</div>
-              <ol className="list-decimal space-y-2 pl-4 text-muted-foreground">
-                <li>Click a <span className="text-sky-600">detected field</span> on the page or in the <b>Fields</b> tab.</li>
-                <li>Or use <b>All text</b> to pick any line, or <b>Select area</b> in the viewer when detection fails.</li>
-                <li>Use <b>Search & replace</b> for repeated text.</li>
-                <li>Check the <b>Edited preview</b> or <b>Side by side</b> view.</li>
-                <li>Approve or reject every change, then <b>Save edited PDF</b>.</li>
-              </ol>
-              <div className="font-semibold">Invoice checks</div>
-              <ValidationList issues={doc.validation} compact />
+        {/* tools */}
+        <Card ref={detailRef} className={cn("flex scroll-mt-32 flex-col overflow-hidden md:scroll-mt-6 lg:sticky lg:top-4", focus ? "lg:h-[calc(100dvh-84px)]" : "lg:h-[calc(100dvh-182px)]")}>
+          <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">
+            <TabsList className="m-2 mb-0 grid h-auto shrink-0 grid-cols-5 overflow-visible">
+              {([["edit", "Edit", Pencil], ["fields", "Fields", ListChecks], ["text", "Text", Type], ["replace", "Replace", Replace]] as const).map(([v, label, Icon]) => (
+                <TabsTrigger key={v} value={v} className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]"><Icon className="!size-4" /> {label}</TabsTrigger>
+              ))}
+              <TabsTrigger value="changes" className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]">
+                <span className={cn("flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums", total ? "bg-highlight text-highlight-foreground" : "bg-foreground/10")}>{total}</span> Changes
+              </TabsTrigger>
+            </TabsList>
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 pt-3">
+              <TabsContent value="edit" className="mt-0">
+                {!item ? (
+                  <Spinner />
+                ) : selection?.kind === "change" && activeChange ? (
+                  <ChangeDetail jobId={job!.id} itemId={item.id} change={activeChange} result={resultFor(activeChange.id)} onUpdated={updateItem} readOnly={completed} />
+                ) : selection?.kind === "field" ? (
+                  <FieldEditor
+                    field={selection.field}
+                    existing={changes.find((c) => (c as Change & { field_id?: string }).field_id === selection.field.id)}
+                    disabled={completed}
+                    onSubmit={async (value) => {
+                      const it = await run(() => ia!.addField(selection.field.id, value), "Change added. Review it before saving");
+                      const created = it?.changes.find((c) => (c as Change & { field_id?: string }).field_id === selection.field.id);
+                      if (created) setSelection({ kind: "change", id: created.id });
+                    }}
+                  />
+                ) : selection?.kind === "area" ? (
+                  <AreaEditor
+                    selection={selection}
+                    disabled={completed}
+                    scanned={doc.is_scanned}
+                    onSubmit={async (value, mode) => {
+                      const before = new Set(changes.map((c) => c.id));
+                      const it = await run(() => ia!.addRegion(selection.page, selection.rect, value, mode), "Change added. Review it before saving");
+                      const created = it?.changes.find((c) => !before.has(c.id));
+                      if (created) setSelection({ kind: "change", id: created.id });
+                    }}
+                  />
+                ) : (
+                  <div className="space-y-4 text-sm">
+                    <div className="font-semibold">How to edit</div>
+                    <ol className="space-y-3">
+                      {[
+                        ["Pick what to change", <>Click a <span className="font-medium text-sky-600 dark:text-sky-400">highlighted value</span> on the page, choose one under <b>Fields</b> or <b>Text</b>, or drag with <b>Select area</b>.</>],
+                        ["Type the new value", "Font, size, colour and position are copied from the original."],
+                        ["Check the preview", "The edited page updates next to the original as you go."],
+                        ["Approve and save", <>Approve or reject each change, then <b>Save edited PDF</b>. The original is kept.</>],
+                      ].map(([t, d], i) => (
+                        <li key={i} className="flex gap-3">
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">{i + 1}</span>
+                          <div><div className="font-medium">{t}</div><div className="text-muted-foreground">{d}</div></div>
+                        </li>
+                      ))}
+                    </ol>
+                    <div className="border-t pt-4 font-semibold">Invoice checks</div>
+                    <ValidationList issues={doc.validation} compact />
+                  </div>
+                )}
+              </TabsContent>
+              <TabsContent value="fields" className="mt-0">
+                <FieldPanel fields={fields} changes={changes} selectedId={selection?.kind === "field" ? selection.field.id : null} onSelect={(f) => { setSelection({ kind: "field", field: f }); setPage(f.page); }} />
+              </TabsContent>
+              <TabsContent value="text" className="mt-0">
+                <TextPanel lines={lines} onSelect={(l) => { setPage(l.page); setSelection({ kind: "area", page: l.page, rect: [l.bbox[0] - 0.5, l.bbox[1] - 0.5, l.bbox[2] + 0.5, l.bbox[3] + 0.5], text: l.text }); }} />
+              </TabsContent>
+              <TabsContent value="replace" className="mt-0">
+                <FindReplacePanel disabled={completed || !ia} onSubmit={async (body) => { const it = await run(() => ia!.findReplace(body)); if (it) { toast.success(`${it.changes.length - changes.length} match(es) added for review`); setTab("changes"); } }} />
+              </TabsContent>
+              <TabsContent value="changes" className="mt-0 space-y-3">
+                {total > 0 && !completed && (
+                  <DecisionBar
+                    changes={changes}
+                    busy={busy}
+                    onApproveUnflagged={() => run(() => ia!.decide("approved", { only_unflagged: true }))}
+                    onApproveAll={() => run(() => ia!.decide("approved"))}
+                    onRejectAll={() => run(() => ia!.decide("rejected", { change_ids: changes.filter((c) => c.status === "pending").map((c) => c.id) }))}
+                  />
+                )}
+                <ChangeList changes={changes} activeId={activeChange?.id} readOnly={completed} onSelect={(c) => { setSelection({ kind: "change", id: c.id }); setPage(c.page); }} onDecide={(c, s) => run(() => ia!.update(c.id, { status: s }))} />
+              </TabsContent>
             </div>
-          )}
+          </Tabs>
         </Card>
       </div>
     </div>
