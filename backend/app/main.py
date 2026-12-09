@@ -67,6 +67,14 @@ for r in (auth.router, companies.router, documents.router, jobs.router, template
     app.include_router(r)
 
 
+@app.get("/api/fonts")
+def fonts():
+    """Font families offered for text you add or restyle (standard PDF fonts + fonts on the server)."""
+    from app.services.pdf_engine import font_families
+
+    return font_families()
+
+
 @app.get("/api/health")
 def health(deep: bool = False):
     out = {"status": "ok", "ocr_available": ocr_service.ocr_available(), "task_backend": settings.task_backend,

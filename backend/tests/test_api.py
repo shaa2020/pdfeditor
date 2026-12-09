@@ -447,3 +447,76 @@ def test_region_text_and_layout_preserving_area_edit(client):
     assert abs(words["16-01-2026"][0] - original["15-01-2026"][0]) < 0.6
     assert abs(words["15-02-2026"][0] - original["14-02-2026"][0]) < 0.6
     assert "Invoice" in words and abs(words["Invoice"][0] - min(l["bbox"][0] for l in labels)) < 0.6
+
+
+def _single(client, name="tools.pdf"):
+    doc = upload(client, [(name, make_invoice())])[0]["document"]
+    job = client.post("/api/jobs", json={"kind": "single", "document_ids": [doc["id"]]}).json()
+    return doc, f"/api/jobs/{job['id']}/items/{job['items'][0]['id']}"
+
+
+def test_totals_are_recalculated_after_line_edit(client):
+    _doc, base = _single(client, "totals.pdf")
+    fields = client.get(f"{base}/fields").json()
+    qty = next(f for f in fields if f["field_type"] == "line_item_quantity" and f["value"] == "4")
+    assert client.get(f"{base}/totals").json() == []
+    client.post(f"{base}/changes/field", json={"field_id": qty["id"], "new_value": "6"})
+    sug = {s["field_type"]: s["new"] for s in client.get(f"{base}/totals").json()}
+    # 6 x 75 = 450; subtotal 450 + 200 = 650; VAT 21% = 136.50; total 786.50, in the invoice's own format
+    assert sug == {"line_item_amount": "€ 450.00", "subtotal": "€ 650.00", "vat_amount": "€ 136.50",
+                   "total": "€ 786.50"}
+    item = client.post(f"{base}/changes/totals").json()
+    auto = [c for c in item["changes"] if c.get("auto") == "totals"]
+    assert len(auto) == 4 and all(c["status"] == "pending" for c in auto)
+    assert client.get(f"{base}/totals").json() == []  # nothing left to suggest
+    client.post(f"{base}/changes/decide", json={"status": "approved"})
+    text = pymupdf.open(stream=client.get(f"{base}/preview").content, filetype="pdf")[0].get_text()
+    assert "€ 786.50" in text and "€ 450.00" in text
+
+
+def test_insert_whiteout_stamp_image_and_style(client):
+    import base64
+
+    _doc, base = _single(client, "insert.pdf")
+    r = client.post(f"{base}/changes/insert-text", json={"page": 0, "x": 60, "y": 600, "text": "Paid with thanks",
+                                                         "font": "Times", "size": 12, "color": 0x1133BB, "bold": True})
+    assert r.status_code == 200, r.text
+    assert client.post(f"{base}/changes/whiteout", json={"page": 0, "rect": [50, 700, 300, 730]}).status_code == 200
+    assert client.post(f"{base}/changes/stamp", json={"page": 0, "rect": [380, 600, 520, 650], "text": "paid"}).status_code == 200
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 20), 0)
+    url = "data:image/png;base64," + base64.b64encode(pix.tobytes("png")).decode()
+    r = client.post(f"{base}/changes/image", json={"page": 0, "rect": [50, 40, 110, 70], "data_url": url, "cover": True})
+    assert r.status_code == 200, r.text
+    bad = client.post(f"{base}/changes/image", json={"page": 0, "rect": [0, 0, 50, 50], "data_url": "data:image/png;base64,AAAA"})
+    assert bad.status_code == 400
+    changes = r.json()["changes"]
+    assert [c["kind"] for c in changes] == ["text", "whiteout", "stamp", "image"]
+    assert "image_bytes" not in changes[3] and changes[3]["asset_key"]
+    # restyle the inserted text
+    r = client.patch(f"{base}/changes/{changes[0]['id']}", json={"style_override": {"italic": True}})
+    assert r.json()["changes"][0]["style_override"]["italic"] is True
+    client.post(f"{base}/changes/decide", json={"status": "approved"})
+    res = {x["id"]: x for x in client.get(f"{base}/preview-results").json()}
+    assert all(x["applied"] and not x["error"] for x in res.values()), res
+    assert "Bold Italic" in res[changes[0]["id"]]["font_used"]
+    page = pymupdf.open(stream=client.get(f"{base}/preview").content, filetype="pdf")[0]
+    text = page.get_text()
+    assert "Paid with thanks" in text and "PAID" in text and "Payment terms" not in text
+    assert page.get_images()
+    assert client.post(f"{base}/commit").status_code == 200
+
+
+def test_undo_restores_change_list(client):
+    _doc, base = _single(client, "undo.pdf")
+    fields = client.get(f"{base}/fields").json()
+    inv = next(f for f in fields if f["field_type"] == "invoice_number")
+    before = client.post(f"{base}/changes/field", json={"field_id": inv["id"], "new_value": "X-1"}).json()["changes"]
+    after = client.delete(f"{base}/changes/{before[0]['id']}").json()["changes"]
+    assert after == []
+    r = client.put(f"{base}/changes", json={"changes": before + [{"id": "bad"}, "junk"]})
+    assert r.status_code == 200 and [c["id"] for c in r.json()["changes"]] == [before[0]["id"]]
+
+
+def test_font_list(client):
+    names = [f["name"] for f in client.get("/api/fonts").json()]
+    assert names[:3] == ["Helvetica", "Times", "Courier"]

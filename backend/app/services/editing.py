@@ -38,6 +38,48 @@ def _cache_key(version_id: Any, changes: list[dict[str, Any]]) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+# --------------------------------------------------------------------------------------
+# Image assets (logos, signatures) are stored once and referenced from changes
+# --------------------------------------------------------------------------------------
+
+_asset_cache: OrderedDict[str, bytes] = OrderedDict()
+
+
+def save_image_asset(data: bytes) -> str:
+    from app.services.storage import get_storage
+
+    key = f"assets/{hashlib.sha256(data).hexdigest()}.img"
+    get_storage().save(key, data)
+    return key
+
+
+def _asset_bytes(key: str) -> bytes:
+    from app.services.storage import get_storage
+
+    with _cache_lock:
+        if key in _asset_cache:
+            return _asset_cache[key]
+    data = get_storage().read(key)
+    with _cache_lock:
+        _asset_cache[key] = data
+        while len(_asset_cache) > 32:
+            _asset_cache.popitem(last=False)
+    return data
+
+
+def with_assets(changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Attach image bytes to image changes (in memory only, never stored in the change)."""
+    out = []
+    for c in changes:
+        if c.get("kind") == "image" and c.get("asset_key"):
+            try:
+                c = {**c, "image_bytes": _asset_bytes(c["asset_key"])}
+            except Exception:  # noqa: BLE001 - reported by the engine as a missing image
+                pass
+        out.append(c)
+    return out
+
+
 def render_preview(item: EditingJobItem, include_pending: bool = True) -> tuple[bytes, list[dict[str, Any]]]:
     doc = item.document
     version = next((v for v in doc.versions if v.id == item.base_version_id), None) or doc.current_version
@@ -49,7 +91,7 @@ def render_preview(item: EditingJobItem, include_pending: bool = True) -> tuple[
             _preview_cache.move_to_end(key)
             return _preview_cache[key]
     data = doc_service.read_version(version)
-    out, results = pdf_engine.apply_changes(data, changes, min_font_scale=get_settings().min_font_scale)
+    out, results = pdf_engine.apply_changes(data, with_assets(changes), min_font_scale=get_settings().min_font_scale)
     value = (out, [r.to_dict() for r in results])
     with _cache_lock:
         _preview_cache[key] = value
@@ -119,6 +161,55 @@ def change_for_region(item: EditingJobItem, page: int, rect: list[float], new_te
         "needs_review": bool(warnings),
         "rows": info.get("rows") or None,  # layout of the selection: kept cell by cell when applied
     }
+
+
+def _base_change(page: int, rect: list[float], **kw: Any) -> dict[str, Any]:
+    return {
+        "id": pdf_engine.new_change_id(), "kind": "text", "page": page, "rect": [round(v, 2) for v in rect],
+        "original_text": "", "new_text": "", "mode": "overlay", "align": "left", "font_size": None,
+        "dx": 0.0, "dy": 0.0, "style": None, "origin": None, "source": "manual", "ocr": False,
+        "confidence": None, "status": "pending", "warnings": [], "needs_review": False, "context": "", **kw,
+    }
+
+
+def _page_size(item: EditingJobItem, page: int) -> tuple[float, float]:
+    pdf = pdf_engine.open_pdf(base_bytes(item))
+    try:
+        if page < 0 or page >= pdf.page_count:
+            raise ValueError("Page does not exist.")
+        return pdf[page].rect.width, pdf[page].rect.height
+    finally:
+        pdf.close()
+
+
+def change_insert_text(item: EditingJobItem, page: int, x: float, y: float, text: str, *, font: str, size: float,
+                       color: int, bold: bool, italic: bool) -> dict[str, Any]:
+    """New text where there was none (an empty spot on the page)."""
+    w, _h = _page_size(item, page)
+    width = pymupdf_text_width(text, size, bold)
+    return _base_change(
+        page, [x, y - size * 0.8, x + width, y + size * 0.25], source="insert", new_text=text,
+        origin=[x, y], insert_only=True, min_x=max(0.0, x - 2), max_x=w - 6,
+        style={"font": "Helvetica", "size": size, "color": color, "flags": 0},
+        style_override={"font": font, "bold": bold, "italic": italic, "color": color},
+    )
+
+
+def pymupdf_text_width(text: str, size: float, bold: bool = False) -> float:
+    import pymupdf
+
+    return pymupdf.Font("hebo" if bold else "helv").text_length(text, fontsize=size)
+
+
+def change_graphic(item: EditingJobItem, kind: str, page: int, rect: list[float], **kw: Any) -> dict[str, Any]:
+    w, h = _page_size(item, page)
+    x0, y0, x1, y1 = rect
+    x0, x1 = sorted((max(0.0, x0), min(w, x1)))
+    y0, y1 = sorted((max(0.0, y0), min(h, y1)))
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        raise ValueError("The area is too small.")
+    labels = {"whiteout": "White-out", "stamp": f"Stamp: {kw.get('new_text', '')}", "image": kw.pop("label", "Image")}
+    return _base_change(page, [x0, y0, x1, y1], kind=kind, source=kind, field_label=labels[kind], **kw)
 
 
 def region_text(item: EditingJobItem, page: int, rect: list[float]) -> dict[str, Any]:
@@ -204,7 +295,7 @@ def commit_item(db: Session, item: EditingJobItem, user: User | None, *, rules: 
         item.finished_at = datetime.now(timezone.utc)
         return
     data = base_bytes(item)
-    out, results = pdf_engine.apply_changes(data, approved, min_font_scale=get_settings().min_font_scale)
+    out, results = pdf_engine.apply_changes(data, with_assets(approved), min_font_scale=get_settings().min_font_scale)
     result_dicts = [r.to_dict() for r in results]
     failed = [r for r in results if not r.applied]
     if failed and len(failed) == len(results):

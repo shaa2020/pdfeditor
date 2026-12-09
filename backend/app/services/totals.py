@@ -1,0 +1,172 @@
+"""Suggest updated line amounts, subtotal, VAT and total after financial edits.
+
+When a quantity, unit price, line amount, subtotal or VAT rate is edited, the
+figures that depend on it are recalculated and proposed as ordinary field
+changes, written in the same number format as the original (currency sign,
+decimal comma or point, thousands separator). Nothing is changed without the
+user's approval, and a figure the user edited by hand is never overwritten.
+
+Each step only runs when the original document was consistent for it (for
+example the original subtotal really was the sum of the line amounts), so an
+invoice with an unusual layout never gets nonsense suggestions.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+
+from app.services.validation import parse_amount, parse_percentage
+
+TOLERANCE = Decimal("0.02")
+CENT = Decimal("0.01")
+
+
+@dataclass
+class Proposal:
+    field_id: str
+    field_type: str
+    label: str
+    old: str
+    new: str
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return self.__dict__.copy()
+
+
+def format_like(original: str, value: Decimal) -> str:
+    """Write `value` the way `original` was written: '€ 1.234,56', '1,234.56 EUR', '300', ..."""
+    m = re.search(r"\d[\d.,\s ]*\d|\d", original)
+    if not m:
+        return f"{value:.2f}"
+    num = m.group(0)
+    prefix, suffix = original[: m.start()], original[m.end():]
+    prefix = prefix.replace("-", "").replace("−", "")
+    compact = re.sub(r"[\s ]", "", num)
+    dec = thousands = None
+    if "," in compact and "." in compact:
+        dec = "," if compact.rfind(",") > compact.rfind(".") else "."
+        thousands = "." if dec == "," else ","
+    elif "," in compact or "." in compact:
+        sep = "," if "," in compact else "."
+        tail = compact.rsplit(sep, 1)[1]
+        if len(tail) in (1, 2):
+            dec = sep
+        else:
+            thousands = sep
+    if re.search(r"\d[\s ]\d{3}", num):
+        thousands = re.search(r"[\s ]", num).group(0)
+    decimals = len(compact.rsplit(dec, 1)[1]) if dec else 0
+    if not decimals and value != value.to_integral_value():
+        decimals = 2
+        dec = dec or ("," if thousands == "." else ".")
+    q = value.quantize(Decimal(1).scaleb(-decimals) if decimals else Decimal(1), rounding=ROUND_HALF_UP)
+    sign = "-" if q < 0 else ""
+    int_part, _, frac = f"{abs(q):.{decimals}f}".partition(".")
+    if thousands:
+        groups = []
+        while len(int_part) > 3:
+            groups.insert(0, int_part[-3:])
+            int_part = int_part[:-3]
+        int_part = thousands.join([int_part] + groups)
+    body = int_part + ((dec or ".") + frac if decimals else "")
+    return f"{prefix}{sign}{body}{suffix}" if not prefix.strip() else f"{sign}{prefix}{body}{suffix}"
+
+
+def _best(fields: list[dict[str, Any]], ftype: str) -> dict[str, Any] | None:
+    cands = [f for f in fields if f["field_type"] == ftype and not f.get("group")]
+    if not cands:
+        return None
+    if ftype == "total":
+        return max(cands, key=lambda f: (f["confidence"], f["rect"][1]))
+    return max(cands, key=lambda f: f["confidence"])
+
+
+def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) -> list[Proposal]:
+    """fields: {id, field_type, label, value, group, confidence, rect}; changes: the item's change list."""
+    by_id = {str(f["id"]): f for f in fields}
+    manual: dict[str, str] = {}
+    for c in changes:
+        if c.get("status") == "rejected" or not c.get("field_id") or c.get("auto") == "totals":
+            continue
+        manual[str(c["field_id"])] = c.get("new_text", "")
+    effective = {fid: manual.get(fid, f["value"]) for fid, f in by_id.items()}
+    edited = {fid for fid in manual if manual[fid] != by_id[fid]["value"]} if manual else set()
+    proposals: dict[str, Proposal] = {}
+
+    def amount(fid: str, original: bool = False) -> Decimal | None:
+        return parse_amount(by_id[fid]["value"] if original else effective[fid])
+
+    def propose(f: dict[str, Any], value: Decimal, reason: str) -> None:
+        fid = str(f["id"])
+        if fid in edited:  # the user typed this figure: leave it alone
+            return
+        current = parse_amount(effective[fid])
+        if current is not None and abs(current - value) < Decimal("0.005"):
+            return
+        new = format_like(by_id[fid]["value"], value)
+        proposals[fid] = Proposal(fid, f["field_type"], f["label"], by_id[fid]["value"], new, reason)
+        effective[fid] = new
+        edited.add(fid)  # downstream figures treat it as changed
+
+    # 1. line amounts = quantity x unit price
+    groups: dict[str, dict[str, dict[str, Any]]] = {}
+    for f in fields:
+        if f.get("group"):
+            groups.setdefault(f["group"], {})[f["field_type"]] = f
+    line_amounts = []
+    for g in groups.values():
+        q, p, a = g.get("line_item_quantity"), g.get("line_item_unit_price"), g.get("line_item_amount")
+        if a:
+            line_amounts.append(a)
+        if not (q and p and a):
+            continue
+        qi, pi, ai = (parse_amount(by_id[str(x["id"])]["value"]) for x in (q, p, a))
+        if None in (qi, pi, ai) or abs(qi * pi - ai) > TOLERANCE:  # original row isn't qty x price
+            continue
+        if str(q["id"]) in edited or str(p["id"]) in edited:
+            qv, pv = amount(str(q["id"])), amount(str(p["id"]))
+            if qv is not None and pv is not None:
+                propose(a, (qv * pv).quantize(CENT, rounding=ROUND_HALF_UP), "Quantity × unit price")
+
+    subtotal_f, vat_f, total_f = _best(fields, "subtotal"), _best(fields, "vat_amount"), _best(fields, "total")
+    pct_f = _best(fields, "vat_percentage")
+
+    # 2. subtotal = sum of line amounts
+    if subtotal_f and line_amounts and any(str(a["id"]) in edited for a in line_amounts):
+        originals = [amount(str(a["id"]), original=True) for a in line_amounts]
+        sub_orig = amount(str(subtotal_f["id"]), original=True)
+        if None not in originals and sub_orig is not None and abs(sum(originals) - sub_orig) <= TOLERANCE:
+            values = [amount(str(a["id"])) for a in line_amounts]
+            if None not in values:
+                propose(subtotal_f, sum(values), "Sum of the line amounts")
+
+    # 3. VAT amount = subtotal x VAT rate
+    base_f = subtotal_f
+    if vat_f and base_f:
+        sub_o, vat_o = amount(str(base_f["id"]), True), amount(str(vat_f["id"]), True)
+        pct_o = parse_percentage(by_id[str(pct_f["id"])]["value"]) if pct_f else None
+        if pct_o is None and sub_o:
+            pct_o = (vat_o / sub_o * 100).quantize(Decimal("0.1")) if vat_o is not None else None
+        pct_now = parse_percentage(effective[str(pct_f["id"])]) if pct_f else pct_o
+        consistent = None not in (sub_o, vat_o, pct_o) and abs(sub_o * pct_o / 100 - vat_o) <= TOLERANCE
+        if consistent and pct_now is not None and (str(base_f["id"]) in edited or (pct_f and str(pct_f["id"]) in edited)):
+            sub_now = amount(str(base_f["id"]))
+            if sub_now is not None:
+                propose(vat_f, (sub_now * pct_now / 100).quantize(CENT, rounding=ROUND_HALF_UP),
+                        f"Subtotal × {pct_now.normalize()}% VAT")
+
+    # 4. total = subtotal + VAT
+    if total_f and subtotal_f:
+        sub_o, tot_o = amount(str(subtotal_f["id"]), True), amount(str(total_f["id"]), True)
+        vat_o = amount(str(vat_f["id"]), True) if vat_f else Decimal(0)
+        changed = str(subtotal_f["id"]) in edited or (vat_f and str(vat_f["id"]) in edited)
+        if changed and None not in (sub_o, tot_o, vat_o) and abs(sub_o + vat_o - tot_o) <= TOLERANCE:
+            sub_now = amount(str(subtotal_f["id"]))
+            vat_now = amount(str(vat_f["id"])) if vat_f else Decimal(0)
+            if sub_now is not None and vat_now is not None:
+                propose(total_f, sub_now + vat_now, "Subtotal + VAT" if vat_f else "Equal to the subtotal")
+    return list(proposals.values())

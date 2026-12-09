@@ -323,6 +323,50 @@ class ChangeUpdateIn(BaseModel):
     dx: float | None = Field(default=None, ge=-200, le=200)
     dy: float | None = Field(default=None, ge=-200, le=200)
     font_size: float | None = Field(default=None, ge=0, le=96)
+    style_override: StyleOverrideIn | None = None
+    rect: list[float] | None = Field(default=None, min_length=4, max_length=4)
+    stamp_color: Literal["red", "green", "blue", "black"] | None = None
+
+
+class StyleOverrideIn(BaseModel):
+    font: str | None = Field(default=None, max_length=80)
+    bold: bool | None = None
+    italic: bool | None = None
+    color: int | None = Field(default=None, ge=0, le=0xFFFFFF)
+    size: float | None = Field(default=None, ge=0, le=96)
+
+
+class InsertTextIn(BaseModel):
+    page: int = Field(ge=0)
+    x: float
+    y: float  # baseline
+    text: str = Field(min_length=1, max_length=1000)
+    font: str = Field(default="Helvetica", max_length=80)
+    size: float = Field(default=10, gt=2, le=96)
+    color: int = Field(default=0, ge=0, le=0xFFFFFF)
+    bold: bool = False
+    italic: bool = False
+
+
+class GraphicIn(BaseModel):
+    page: int = Field(ge=0)
+    rect: list[float] = Field(min_length=4, max_length=4)
+
+
+class StampIn(GraphicIn):
+    text: str = Field(min_length=1, max_length=40)
+    color: Literal["red", "green", "blue", "black"] = "red"
+
+
+class ImageIn(GraphicIn):
+    data_url: str = Field(max_length=6_000_000)  # base64 PNG/JPEG, already downscaled by the browser
+    cover: bool = False  # white out what's underneath first (replacing a logo)
+    keep_proportion: bool = True
+    label: str = Field(default="Image", max_length=40)
+
+
+class ChangesReplaceIn(BaseModel):
+    changes: list[Any] = Field(max_length=2000)
 
 
 class BulkDecisionIn(BaseModel):

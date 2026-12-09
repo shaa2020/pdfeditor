@@ -17,7 +17,12 @@ from app.models import DetectedFieldRecord, EditingJob, EditingJobItem, EditingR
 from app.schemas import (
     AssignCompanyIn,
     BulkDecisionIn,
+    ChangesReplaceIn,
     ChangeUpdateIn,
+    ImageIn,
+    InsertTextIn,
+    GraphicIn,
+    StampIn,
     FieldChangeIn,
     FindReplaceIn,
     IdsIn,
@@ -34,6 +39,7 @@ from app.schemas import (
 )
 from app.services import documents as doc_service
 from app.services import editing
+from app.services import totals as totals_service
 from app.services.audit import audit
 from app.services.zips import build_zip
 from app.workers.tasks import dispatch
@@ -343,7 +349,13 @@ def update_change(job_id: uuid.UUID, item_id: uuid.UUID, change_id: str, body: C
     if not change:
         raise HTTPException(404, "Change not found.")
     for field, value in body.model_dump(exclude_none=True).items():
-        change[field] = value
+        if field == "style_override":
+            merged = {**(change.get("style_override") or {}), **value}
+            change[field] = {k: v for k, v in merged.items() if v is not None} or None
+        else:
+            change[field] = value
+    if body.style_override is not None and not body.style_override.model_dump(exclude_none=True):
+        change["style_override"] = None  # an empty override resets the style to the original
     if body.font_size == 0:
         change["font_size"] = None
     if body.status:
@@ -378,6 +390,141 @@ def decide_changes(job_id: uuid.UUID, item_id: uuid.UUID, body: BulkDecisionIn, 
             continue
         c["status"] = body.status
         c["decided"] = True
+    _save_changes(item, changes)
+    db.commit()
+    return item
+
+
+def _append(db: Session, item: EditingJobItem, change: dict) -> EditingJobItem:
+    _save_changes(item, (item.changes or []) + [change])
+    db.commit()
+    return item
+
+
+def _editable_item(db: Session, job_id: uuid.UUID, item_id: uuid.UUID) -> EditingJobItem:
+    item = get_item_or_404(db, get_job_or_404(db, job_id), item_id)
+    _editable(item)
+    return item
+
+
+@router.post("/{job_id}/items/{item_id}/changes/insert-text", response_model=JobItemOut)
+def add_insert_text(job_id: uuid.UUID, item_id: uuid.UUID, body: InsertTextIn, db: Session = Depends(get_db),
+                    _: User = Depends(require_role("editor"))):
+    item = _editable_item(db, job_id, item_id)
+    try:
+        change = editing.change_insert_text(item, body.page, body.x, body.y, body.text, font=body.font,
+                                            size=body.size, color=body.color, bold=body.bold, italic=body.italic)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return _append(db, item, change)
+
+
+@router.post("/{job_id}/items/{item_id}/changes/whiteout", response_model=JobItemOut)
+def add_whiteout(job_id: uuid.UUID, item_id: uuid.UUID, body: GraphicIn, db: Session = Depends(get_db),
+                 _: User = Depends(require_role("editor"))):
+    item = _editable_item(db, job_id, item_id)
+    try:
+        change = editing.change_graphic(item, "whiteout", body.page, body.rect)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return _append(db, item, change)
+
+
+@router.post("/{job_id}/items/{item_id}/changes/stamp", response_model=JobItemOut)
+def add_stamp(job_id: uuid.UUID, item_id: uuid.UUID, body: StampIn, db: Session = Depends(get_db),
+              _: User = Depends(require_role("editor"))):
+    item = _editable_item(db, job_id, item_id)
+    try:
+        change = editing.change_graphic(item, "stamp", body.page, body.rect, new_text=body.text.strip().upper(),
+                                        stamp_color=body.color)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return _append(db, item, change)
+
+
+@router.post("/{job_id}/items/{item_id}/changes/image", response_model=JobItemOut)
+def add_image(job_id: uuid.UUID, item_id: uuid.UUID, body: ImageIn, db: Session = Depends(get_db),
+              _: User = Depends(require_role("editor"))):
+    import base64
+    import binascii
+
+    import pymupdf
+
+    item = _editable_item(db, job_id, item_id)
+    head, _, b64 = body.data_url.partition(",")
+    if not head.startswith("data:image/") or not b64:
+        raise HTTPException(400, "Send the image as a PNG or JPEG data URL.")
+    try:
+        data = base64.b64decode(b64, validate=True)
+        pix = pymupdf.Pixmap(data)  # rejects anything that isn't a real image
+    except (binascii.Error, ValueError, RuntimeError, Exception):  # noqa: BLE001 - mupdf raises its own types
+        raise HTTPException(400, "The file is not a valid image.")
+    if pix.width * pix.height > 25_000_000:
+        raise HTTPException(400, "The image is too large.")
+    try:
+        change = editing.change_graphic(item, "image", body.page, body.rect, asset_key=editing.save_image_asset(data),
+                                        cover=body.cover, keep_proportion=body.keep_proportion,
+                                        label=body.label.strip() or "Image")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return _append(db, item, change)
+
+
+@router.put("/{job_id}/items/{item_id}/changes", response_model=JobItemOut)
+def replace_changes(job_id: uuid.UUID, item_id: uuid.UUID, body: ChangesReplaceIn, db: Session = Depends(get_db),
+                    _: User = Depends(require_role("editor"))):
+    """Restore an earlier change list (undo/redo). Malformed entries are ignored."""
+    item = _editable_item(db, job_id, item_id)
+    restored, seen = [], set()
+    for c in body.changes:
+        cid = c.get("id") if isinstance(c, dict) else None
+        if not isinstance(cid, str) or not 0 < len(cid) <= 64 or cid in seen:
+            continue
+        if not isinstance(c.get("page"), int) or not (isinstance(c.get("rect"), list) and len(c["rect"]) == 4):
+            continue
+        seen.add(cid)
+        if c.get("status") not in ("pending", "approved", "rejected"):
+            continue
+        restored.append({k: v for k, v in c.items() if k != "image_bytes"})
+    _save_changes(item, restored)
+    db.commit()
+    return item
+
+
+def _field_dicts(db: Session, item: EditingJobItem) -> list[dict]:
+    records = db.scalars(select(DetectedFieldRecord).where(DetectedFieldRecord.version_id == item.base_version_id)).all()
+    return [{"id": str(r.id), "field_type": r.field_type, "label": r.label, "value": r.value, "group": r.group,
+             "confidence": r.confidence, "rect": r.rect, "record": r} for r in records]
+
+
+@router.get("/{job_id}/items/{item_id}/totals")
+def suggest_totals(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(get_db),
+                   _: User = Depends(get_current_user)):
+    item = get_item_or_404(db, get_job_or_404(db, job_id), item_id)
+    proposals = totals_service.propose_totals(_field_dicts(db, item), item.changes or [])
+    # suggestions already queued with the same value are not offered again
+    queued = {(c.get("field_id"), c.get("new_text")) for c in item.changes or [] if c.get("auto") == "totals"
+              and c.get("status") != "rejected"}
+    return [p.to_dict() for p in proposals if (p.field_id, p.new) not in queued]
+
+
+@router.post("/{job_id}/items/{item_id}/changes/totals", response_model=JobItemOut)
+def apply_totals(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(get_db),
+                 _: User = Depends(require_role("editor"))):
+    item = _editable_item(db, job_id, item_id)
+    fields = _field_dicts(db, item)
+    proposals = totals_service.propose_totals(fields, item.changes or [])
+    if not proposals:
+        raise HTTPException(404, "All totals are already up to date.")
+    by_id = {f["id"]: f["record"] for f in fields}
+    target = {p.field_id for p in proposals}
+    changes = [c for c in item.changes or [] if not (c.get("auto") == "totals" and c.get("field_id") in target)]
+    for p in proposals:
+        rec = by_id[p.field_id]
+        change = editing.change_for_field(rec.match, p.new, rec.field_type)
+        change.update(field_id=p.field_id, field_label=rec.label, auto="totals", needs_review=False,
+                      warnings=[f"Calculated automatically: {p.reason}."])
+        changes.append(change)
     _save_changes(item, changes)
     db.commit()
     return item

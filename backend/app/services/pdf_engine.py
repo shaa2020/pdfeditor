@@ -1398,6 +1398,137 @@ def _write_stroked(doc: pymupdf.Document, page: pymupdf.Page, writer: pymupdf.Te
             doc.update_stream(xref, patched)
 
 
+_families_cache: list[dict[str, str]] | None = None
+
+
+def font_families() -> list[dict[str, str]]:
+    """Families a user can pick: the standard PDF fonts first, then installed fonts with a regular face."""
+    global _families_cache
+    if _families_cache is None:
+        out = [{"name": "Helvetica", "label": "Helvetica (sans)"}, {"name": "Times", "label": "Times (serif)"},
+               {"name": "Courier", "label": "Courier (mono)"}]
+        names = []
+        for (family, key), path in _system_fonts().items():
+            if key != "" or family in ("helvetica", "times", "courier"):
+                continue
+            try:
+                name = pymupdf.Font(fontfile=path).name
+            except Exception:  # noqa: BLE001 - unreadable font file
+                continue
+            name = re.sub(r"(?i)[ -](regular|book|roman|normal)$", "", name).strip()
+            if name and _split_style(name)[0] == family and not name.lower().startswith("unifont"):
+                names.append(name)
+        out += [{"name": n, "label": n} for n in sorted(set(names), key=str.lower)]
+        _families_cache = out
+    return _families_cache
+
+
+GRAPHIC_KINDS = ("whiteout", "image", "stamp")
+
+STAMP_COLORS = {"red": (0.80, 0.11, 0.11), "green": (0.05, 0.50, 0.25), "blue": (0.10, 0.25, 0.70),
+                "black": (0.1, 0.1, 0.1)}
+
+_WEIGHT_RE = r"(?i)[-, ]?(semibold|demibold|extrabold|bold|black|heavy)"
+_SLANT_RE = r"(?i)[-, ]?(italic|oblique)"
+
+
+def _apply_style_override(ch: dict[str, Any]) -> dict[str, Any]:
+    """Merge a user-chosen font/bold/italic/colour into a text change's style.
+
+    An override replaces the per-style runs (the user picked one style for the
+    whole replacement) and turns off the width matching meant for stand-in fonts.
+    """
+    ov = ch.get("style_override") or {}
+    if not ov or ch.get("kind", "text") != "text":
+        return ch
+    style = dict(ch.get("style") or {})
+    style.setdefault("size", 10)
+    style.setdefault("font", "Helvetica")
+    flags = int(style.get("flags") or 0)
+    if ov.get("font"):
+        family = str(ov["font"])
+        bold_now, italic_now = bool(flags & 16) or re.search(_WEIGHT_RE, style["font"]), bool(flags & 2)
+        style["font"] = family
+        style["stroke"] = 0.0
+        flags &= ~(4 | 8)
+        low = family.lower()
+        if any(k in low for k in ("times", "serif", "georgia", "garamond", "roman")) and "sans" not in low:
+            flags |= 4
+        if any(k in low for k in ("courier", "mono")):
+            flags |= 8
+        if bold_now:
+            flags |= 16
+        if italic_now:
+            flags |= 2
+    if ov.get("bold") is not None:
+        flags = (flags | 16) if ov["bold"] else (flags & ~16)
+        if not ov["bold"]:
+            style["stroke"] = 0.0
+            style["font"] = re.sub(_WEIGHT_RE, "", style["font"]) or "Helvetica"
+    if ov.get("italic") is not None:
+        flags = (flags | 2) if ov["italic"] else (flags & ~2)
+        if not ov["italic"]:
+            style["font"] = re.sub(_SLANT_RE, "", style["font"]) or "Helvetica"
+    # the font name carries the weight/slant for system fonts ("Arial Bold Italic")
+    base = re.sub(_SLANT_RE, "", re.sub(_WEIGHT_RE, "", style["font"])) or "Helvetica"
+    if ov.get("font") or ov.get("bold") is not None or ov.get("italic") is not None:
+        style["font"] = base + (" Bold" if flags & 16 else "") + (" Italic" if flags & 2 else "")
+    style["flags"] = flags
+    if ov.get("color") is not None:
+        style["color"] = int(ov["color"])
+    out = {k: v for k, v in ch.items() if k not in ("runs", "color")}
+    out["style"] = style
+    if ov.get("size"):
+        out["font_size"] = float(ov["size"])
+    if ov.get("font") or ov.get("bold") is not None or ov.get("italic") is not None:
+        out["hscale"] = 1.0
+    return out
+
+
+def _draw_stamp(page: pymupdf.Page, rect: pymupdf.Rect, text: str, color_name: str) -> list[float]:
+    rgb = STAMP_COLORS.get(color_name, STAMP_COLORS["red"])
+    text = (text or "STAMP").upper()
+    font = pymupdf.Font("hebo")
+    border = max(1.2, min(rect.height, rect.width) * 0.06)
+    inner = rect + (border * 2, border * 2, -border * 2, -border * 2)
+    size = max(4.0, min(inner.height * 0.62, inner.width / max(font.text_length(text, fontsize=1), 0.1)))
+    shape = page.new_shape()
+    shape.draw_rect(rect + (border / 2, border / 2, -border / 2, -border / 2), radius=0.12)
+    shape.finish(color=rgb, width=border, fill=None, stroke_opacity=0.9)
+    shape.commit(overlay=True)
+    w = font.text_length(text, fontsize=size)
+    x = rect.x0 + (rect.width - w) / 2
+    y = rect.y0 + rect.height / 2 + size * 0.35
+    writer = pymupdf.TextWriter(page.rect, color=rgb, opacity=0.9)
+    writer.append(pymupdf.Point(x, y), text, font=font, fontsize=size)
+    writer.write_text(page)
+    return [rect.x0, rect.y0, rect.x1, rect.y1]
+
+
+def _place_graphic(page: pymupdf.Page, ch: dict[str, Any]) -> ChangeResult:
+    res = ChangeResult(id=ch["id"], applied=False, mode_used="overlay")
+    dx, dy = float(ch.get("dx") or 0), float(ch.get("dy") or 0)
+    rect = pymupdf.Rect(ch["rect"]) + (dx, dy, dx, dy)
+    try:
+        kind = ch["kind"]
+        if kind == "image":
+            data = ch.get("image_bytes")
+            if not data:
+                raise ValueError("The image for this change is missing.")
+            xref = page.insert_image(rect, stream=data, keep_proportion=bool(ch.get("keep_proportion", True)),
+                                     overlay=True)
+            placed = next(iter(page.get_image_rects(xref)), rect)
+            res.inserted_rect = [round(v, 2) for v in placed]
+        elif kind == "stamp":
+            res.inserted_rect = [round(v, 2) for v in
+                                 _draw_stamp(page, rect, ch.get("new_text") or "", ch.get("stamp_color") or "red")]
+        res.applied = True
+    except Exception as exc:
+        res.error = str(exc)
+        res.warnings.append(f"Could not apply change: {exc}")
+    return res
+
+
 def _apply_page(
     doc: pymupdf.Document,
     page_no: int,
@@ -1412,6 +1543,9 @@ def _apply_page(
     native: list[dict[str, Any]] = []
     overlay: list[dict[str, Any]] = []
 
+    graphics = [ch for ch in changes if ch.get("kind", "text") in GRAPHIC_KINDS]
+    covers = [ch for ch in graphics if ch["kind"] == "whiteout" or (ch["kind"] == "image" and ch.get("cover"))]
+    changes = [ch for ch in changes if ch.get("kind", "text") not in GRAPHIC_KINDS]
     for ch in changes:
         mode = ch.get("mode") or "auto"
         if force_overlay or mode == "overlay" or ch.get("ocr"):
@@ -1420,10 +1554,12 @@ def _apply_page(
             native.append(ch)
 
     # backgrounds must be sampled before anything is changed
-    backgrounds = {ch["id"]: _sample_background(page, pymupdf.Rect(ch["rect"])) for ch in overlay
+    backgrounds = {ch["id"]: _sample_background(page, pymupdf.Rect(ch["rect"])) for ch in overlay + covers
                    if not ch.get("insert_only")}
 
-    if any(not ch.get("insert_only") for ch in native):
+    if any(not ch.get("insert_only") for ch in native) or covers:
+        for ch in covers:  # white-out removes the text underneath too, so it can't be copied out
+            page.add_redact_annot(pymupdf.Rect(ch["rect"]), fill=False, cross_out=False)
         for ch in native:
             if ch.get("insert_only"):
                 continue
@@ -1434,6 +1570,11 @@ def _apply_page(
                                   cross_out=False)
         page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
                               text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+
+    for ch in covers:
+        fill = ch.get("fill")
+        rgb = tuple(fill) if isinstance(fill, (list, tuple)) and len(fill) == 3 else backgrounds[ch["id"]]
+        page.draw_rect(pymupdf.Rect(ch["rect"]), color=None, fill=rgb, overlay=True)
 
     for ch in overlay:
         if ch.get("insert_only"):
@@ -1476,6 +1617,11 @@ def _apply_page(
             res.error = str(exc)
             res.warnings.append(f"Could not apply change: {exc}")
         results[ch["id"]] = res
+    for ch in graphics:  # images and stamps go on top of everything else
+        if ch["kind"] == "whiteout":
+            results[ch["id"]] = ChangeResult(id=ch["id"], applied=True, mode_used="overlay")
+        else:
+            results[ch["id"]] = _place_graphic(page, ch)
     return results
 
 
@@ -1804,12 +1950,19 @@ def apply_changes(
         return pieces
 
     for ch in active:
+        if ch.get("kind", "text") in GRAPHIC_KINDS:
+            expanded.append(ch)
+            continue
+        if ch.get("style_override"):
+            ch = _apply_style_override(ch)
         if ch.get("rows") and 0 <= int(ch["page"]) < work.page_count:
             subs, warns = _expand_rows(ch, work, resolver)
             layout_warnings[ch["id"]] = list(warns)
             if subs is not None:
                 leaves: list[dict[str, Any]] = []
                 for s in subs:
+                    if s.get("style_override"):  # cells inherit the override from their area change
+                        s = _apply_style_override(s)
                     pieces = styled(s)
                     for w in layout_warnings.pop(s["id"], []):
                         if w not in layout_warnings[ch["id"]]:
@@ -1833,8 +1986,13 @@ def apply_changes(
             for ch in page_changes:
                 all_results[ch["id"]] = ChangeResult(id=ch["id"], applied=False, error="Page does not exist.")
             continue
-        protected = [list(c["rect"]) for c in page_changes]
         before = _page_words(pristine[page_no])
+        protected = [list(c["rect"]) for c in page_changes]
+        for c in page_changes:
+            if c.get("kind") in ("whiteout", "image") and (c.get("kind") == "whiteout" or c.get("cover")):
+                # cutting through a line re-splits its words: the whole line counts as edited
+                r = c["rect"]
+                protected += [list(bb) for _t, bb in before if bb[1] < r[3] and bb[3] > r[1]]
         results = _apply_page(work, page_no, page_changes, resolver, False, min_font_scale)
         protected += [r.inserted_rect for r in results.values() if r.inserted_rect]
         missing, unexpected = _verify_page(before, _page_words(work[page_no]), protected)
@@ -1846,9 +2004,7 @@ def apply_changes(
             work.insert_pdf(pristine, from_page=page_no, to_page=page_no, start_at=page_no)
             resolver._embedded.pop(page_no, None)
             results = _apply_page(work, page_no, page_changes, resolver, True, min_font_scale)
-            protected = [list(c["rect"]) for c in page_changes] + [
-                r.inserted_rect for r in results.values() if r.inserted_rect
-            ]
+            protected = protected + [r.inserted_rect for r in results.values() if r.inserted_rect]
             missing, unexpected = _verify_page(before, _page_words(work[page_no]), protected)
             for r in results.values():
                 r.warnings.append("Native replacement affected nearby text, so overlay editing was used instead.")
@@ -1862,7 +2018,8 @@ def apply_changes(
         # Confirm the replacement text is readable where it was inserted (native mode).
         for ch in page_changes:
             r = results.get(ch["id"])
-            if not r or not r.applied or not ch.get("new_text") or r.mode_used != "native":
+            if not r or not r.applied or not ch.get("new_text") or r.mode_used != "native" \
+                    or ch.get("kind", "text") != "text":
                 continue
             area = pymupdf.Rect(r.inserted_rect) + (-1, -1, 1, 1)
             found = work[page_no].get_textbox(area)
