@@ -28,6 +28,7 @@ from app.schemas import (
     IdsIn,
     ItemUpdateIn,
     ProcessIn,
+    SecondApprovalIn,
     JobCreateIn,
     JobDetail,
     JobItemOut,
@@ -39,6 +40,7 @@ from app.schemas import (
 )
 from app.services import documents as doc_service
 from app.services import editing
+from app.services import approvals as approval_service
 from app.services import totals as totals_service
 from app.services.audit import audit
 from app.services.zips import build_zip
@@ -80,9 +82,12 @@ def _add_documents(db: Session, job: EditingJob, ids: list[uuid.UUID]) -> None:
 def _editable(item: EditingJobItem) -> None:
     if item.status in ("processing", "queued"):
         raise HTTPException(409, "This document is being processed. Please wait.")
+    if item.status == "awaiting_approval":
+        raise HTTPException(409, "These changes are waiting for a second approval. Withdraw them to edit again.")
 
 
 def _save_changes(item: EditingJobItem, changes: list) -> None:
+    approval_service.mark_financial(changes)
     item.changes = changes
     flag_modified(item, "changes")
     pending = [c for c in changes if c["status"] == "pending"]
@@ -110,7 +115,8 @@ def create_job(body: JobCreateIn, request: Request, db: Session = Depends(get_db
         open_job = db.scalar(
             select(EditingJob).join(EditingJobItem).where(
                 EditingJob.kind == "single", EditingJobItem.document_id == doc.id,
-                EditingJob.status.in_(["draft"]), EditingJobItem.base_version_id == doc.current_version_id)
+                EditingJob.status.in_(["draft", "awaiting_approval"]),
+                EditingJobItem.base_version_id == doc.current_version_id)
             .order_by(EditingJob.created_at.desc()))
         if open_job:
             return job_out(open_job, True)
@@ -254,6 +260,95 @@ def item_fields(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(get
                          .order_by(DetectedFieldRecord.page)).all()
     return [{"id": r.id, "field_type": r.field_type, "label": r.label, "value": r.value, "page": r.page,
              "rect": r.rect, "confidence": r.confidence, "source": r.source, "group": r.group} for r in records]
+
+
+def _mapped_value(value: str, old: str, new: str) -> str | None:
+    """Where `value` sits in `old`, return what replaced it in `new` (None if that can't be told)."""
+    import difflib
+
+    start = old.find(value)
+    if start < 0 or old.find(value, start + 1) >= 0:
+        return None
+    prefix, suffix = old[:start], old[start + len(value):]
+    if new.startswith(prefix) and new.endswith(suffix) and len(prefix) + len(suffix) <= len(new):
+        return new[len(prefix):len(new) - len(suffix)].strip()
+    # otherwise line the words up and take the words that replaced the value's words
+    a, b = old.split(), new.split()
+    va = value.split()
+    k = next((n for n in range(len(a) - len(va) + 1) if a[n:n + len(va)] == va), None)
+    if k is None:
+        return None
+    out: list[str] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        lo, hi = max(i1, k), min(i2, k + len(va))
+        if lo >= hi and not (tag == "insert" and k < i1 < k + len(va)):
+            continue
+        out += b[j1 + (lo - i1):j1 + (hi - i1)] if tag == "equal" else b[j1:j2]
+    return " ".join(out)
+
+
+def _fields_after_edits(db: Session, item: EditingJobItem) -> tuple[list, bool]:
+    """The detected fields of the base version with the item's (non-rejected) edits applied to their values."""
+    from dataclasses import replace
+
+    records = db.scalars(select(DetectedFieldRecord).where(
+        DetectedFieldRecord.version_id == item.base_version_id)).all()
+    by_id = {str(r.id): r for r in records}
+    fields = {str(r.id): f for r, f in zip(records, doc_service.fields_from_records(records))}
+    edited = False
+    for c in item.changes or []:
+        if c.get("status") == "rejected" or c.get("kind") not in (None, "text"):
+            continue
+        targets = [c["field_id"]] if c.get("field_id") in fields else [
+            fid for fid, r in by_id.items()
+            if r.page == c.get("page") and r.rect[0] < c["rect"][2] and r.rect[2] > c["rect"][0]
+            and r.rect[1] < c["rect"][3] and r.rect[3] > c["rect"][1]]
+        for fid in targets:
+            f = fields.get(fid)
+            if f is None:
+                continue
+            value = c["new_text"] if c.get("field_id") == fid else _mapped_value(
+                f.value, c.get("original_text", ""), c.get("new_text", ""))
+            if value is None or value == f.value:
+                continue
+            edited = True
+            if value.strip():
+                fields[fid] = replace(f, value=value)
+            else:
+                fields.pop(fid)
+    return list(fields.values()), edited
+
+
+@router.get("/{job_id}/items/{item_id}/checks")
+def item_checks(job_id: uuid.UUID, item_id: uuid.UUID, vies: bool = False, db: Session = Depends(get_db),
+                _: User = Depends(get_current_user)):
+    """Invoice checks on the document as it will be after the edits in this item, optionally with VIES."""
+    from app.services import checks
+    from app.services.validation import validate_invoice
+
+    item = get_item_or_404(db, get_job_or_404(db, job_id), item_id)
+    doc = item.document
+    fields, edited = _fields_after_edits(db, item)
+    issues = validate_invoice(fields, is_invoice=doc.category in doc_service.INVOICE_CATEGORIES,
+                              company=doc.company)
+    lookups = []
+    if vies:
+        numbers = list(dict.fromkeys(checks.compact(f.value) for f in fields if f.field_type == "vat_number"
+                                     and not checks.vat_format_problem(f.value)))
+        for number in numbers[:3]:
+            r = checks.vies_lookup(number)
+            lookups.append(r)
+            if r["status"] == "invalid":
+                issues.append({"code": "vies_invalid", "severity": "error", "field": "vat_number",
+                               "message": f"VAT number {number} is not registered according to the EU VIES "
+                                          "service."})
+            elif r["status"] == "valid" and doc.company and r["name"] and len(numbers) == 1 \
+                    and not checks.names_match(r["name"], doc.company.legal_name or doc.company.name) \
+                    and not checks.names_match(r["name"], doc.company.name):
+                issues.append({"code": "vies_name_mismatch", "severity": "info", "field": "vat_number",
+                               "message": f"VAT number {number} is registered to {r['name']}, not to "
+                                          f"{doc.company.name}. Check that it belongs to the right party."})
+    return {"issues": issues, "vies": lookups, "edited": edited}
 
 
 @router.post("/{job_id}/items/{item_id}/changes/field", response_model=JobItemOut)
@@ -559,14 +654,130 @@ def commit_single(job_id: uuid.UUID, item_id: uuid.UUID, request: Request, db: S
         raise HTTPException(400, f"{len(pending)} change(s) still need to be approved or rejected.")
     if not any(c["status"] == "approved" for c in item.changes or []):
         raise HTTPException(400, "There are no approved changes to save.")
+    doc = item.document
+    need = approval_service.requirement(db, item, user) if job.kind == "single" else {"required": False}
+    if need["required"]:
+        fin = approval_service.financial_changes(item)
+        history = list((item.approval or {}).get("history") or [])
+        history.append({"action": "submitted", "by": approval_service.user_name(user), "at": approval_service.now_iso()})
+        item.approval = {"status": "waiting", "financial_ids": need["financial_ids"],
+                         "submitted_by_id": str(user.id), "submitted_by_name": approval_service.user_name(user),
+                         "submitted_at": approval_service.now_iso(), "history": history}
+        item.status = "awaiting_approval"
+        job.status = "awaiting_approval"
+        audit(db, user, "edit.submitted_for_approval", "document", doc.id, company_id=doc.company_id,
+              summary=f"Sent {len(fin)} financial change(s) to {doc.filename} for a second approval",
+              details={"job_id": str(job.id), "changes": [approval_service.change_summary(c) for c in fin]},
+              request=request)
+        db.commit()
+        db.refresh(job)
+        return job_out(job, True)
+    approvals = [{"step": "editor", "user_id": str(user.id), "name": approval_service.user_name(user),
+                  "at": approval_service.now_iso()}]
+    if need.get("paused_reason"):
+        approvals[0]["note"] = "Second approval skipped: no other user can approve edits."
+    _commit(db, job, item, user, approvals)
+    db.commit()
+    db.refresh(job)
+    return job_out(job, True)
+
+
+def _commit(db: Session, job: EditingJob, item: EditingJobItem, user: User, approvals: list[dict]) -> None:
     try:
-        editing.commit_item(db, item, user)
+        editing.commit_item(db, item, user, approvals=approvals)
     except Exception as exc:
         db.rollback()
         raise HTTPException(422, f"The document could not be saved: {exc}")
     if job.kind == "single":
         job.status = "completed"
         job.finished_at = datetime.now(timezone.utc)
+
+
+@router.get("/{job_id}/items/{item_id}/approval")
+def approval_state(job_id: uuid.UUID, item_id: uuid.UUID, db: Session = Depends(get_db),
+                   user: User = Depends(get_current_user)):
+    """What saving needs: whether a second approval applies, and who is waiting for whom."""
+    item = get_item_or_404(db, get_job_or_404(db, job_id), item_id)
+    need = approval_service.requirement(db, item, user)
+    state = item.approval or {}
+    waiting = item.status == "awaiting_approval"
+    return {**need, "waiting": waiting, "approval": state or None,
+            "can_decide": waiting and state.get("submitted_by_id") != str(user.id) and user.role in ("editor", "admin"),
+            "can_withdraw": waiting and (state.get("submitted_by_id") == str(user.id) or user.role == "admin")}
+
+
+@router.post("/{job_id}/items/{item_id}/approval", response_model=JobDetail)
+def second_approval(job_id: uuid.UUID, item_id: uuid.UUID, body: SecondApprovalIn, request: Request,
+                    db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    """A second person approves (and saves) or sends back edits waiting for approval."""
+    job = get_job_or_404(db, job_id)
+    item = get_item_or_404(db, job, item_id)
+    state = dict(item.approval or {})
+    if item.status != "awaiting_approval":
+        raise HTTPException(409, "These changes are not waiting for approval.")
+    if state.get("submitted_by_id") == str(user.id):
+        raise HTTPException(403, "You sent these changes, so someone else has to approve them.")
+    doc = item.document
+    fin = approval_service.financial_changes(item)
+    history = list(state.get("history") or [])
+    now = approval_service.now_iso()
+    name = approval_service.user_name(user)
+    if body.decision == "approve":
+        if item.base_version_id != doc.current_version_id:
+            raise HTTPException(409, "The document was changed after these edits were made. Send them back so "
+                                     "they can be redone on the new version.")
+        submitter = db.get(User, uuid.UUID(state["submitted_by_id"])) if state.get("submitted_by_id") else None
+        approvals = [
+            {"step": "editor", "user_id": state.get("submitted_by_id"), "name": state.get("submitted_by_name"),
+             "at": state.get("submitted_at")},
+            {"step": "second", "user_id": str(user.id), "name": name, "at": now, "note": body.note or None},
+        ]
+        history.append({"action": "approved", "by": name, "at": now, "note": body.note or None})
+        item.approval = {**state, "status": "approved", "decided_by_id": str(user.id), "decided_by_name": name,
+                         "decided_at": now, "note": body.note or None, "history": history}
+        item.status = "pending_approval"
+        _commit(db, job, item, submitter or user, approvals)
+        audit(db, user, "edit.second_approval", "document", doc.id, company_id=doc.company_id,
+              summary=f"Approved {len(fin)} financial change(s) to {doc.filename} sent by "
+                      f"{state.get('submitted_by_name')}",
+              details={"job_id": str(job.id), "note": body.note, "approvals": approvals,
+                       "changes": [approval_service.change_summary(c) for c in fin]}, request=request)
+    else:
+        history.append({"action": "returned", "by": name, "at": now, "note": body.note or None})
+        item.approval = {**state, "status": "returned", "decided_by_id": str(user.id), "decided_by_name": name,
+                         "decided_at": now, "note": body.note or None, "history": history}
+        item.status = "pending_approval"
+        _save_changes(item, [dict(c) for c in item.changes or []])
+        job.status = "draft"
+        audit(db, user, "edit.returned", "document", doc.id, company_id=doc.company_id,
+              summary=f"Sent back {len(fin)} financial change(s) to {doc.filename}"
+                      + (f": {body.note}" if body.note else ""),
+              details={"job_id": str(job.id), "note": body.note}, request=request)
+    db.commit()
+    db.refresh(job)
+    return job_out(job, True)
+
+
+@router.post("/{job_id}/items/{item_id}/approval/withdraw", response_model=JobDetail)
+def withdraw_approval(job_id: uuid.UUID, item_id: uuid.UUID, request: Request, db: Session = Depends(get_db),
+                      user: User = Depends(require_role("editor"))):
+    job = get_job_or_404(db, job_id)
+    item = get_item_or_404(db, job, item_id)
+    state = dict(item.approval or {})
+    if item.status != "awaiting_approval":
+        raise HTTPException(409, "These changes are not waiting for approval.")
+    if state.get("submitted_by_id") != str(user.id) and user.role != "admin":
+        raise HTTPException(403, "Only the person who sent these changes can withdraw them.")
+    now = approval_service.now_iso()
+    history = list(state.get("history") or []) + [
+        {"action": "withdrawn", "by": approval_service.user_name(user), "at": now}]
+    item.approval = {**state, "status": "withdrawn", "history": history}
+    item.status = "pending_approval"
+    _save_changes(item, [dict(c) for c in item.changes or []])
+    job.status = "draft"
+    doc = item.document
+    audit(db, user, "edit.withdrawn", "document", doc.id, company_id=doc.company_id,
+          summary=f"Withdrew the changes to {doc.filename} from approval", request=request)
     db.commit()
     db.refresh(job)
     return job_out(job, True)

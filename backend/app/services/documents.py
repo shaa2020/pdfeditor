@@ -114,6 +114,7 @@ def create_version(
     note: str | None = None,
     job_id: uuid.UUID | None = None,
     based_on: uuid.UUID | None = None,
+    approvals: list | None = None,
 ) -> DocumentVersion:
     number = (db.scalar(select(func.max(DocumentVersion.version_number)).where(
         DocumentVersion.document_id == doc.id)) or 0) + 1
@@ -131,6 +132,7 @@ def create_version(
         changes=changes,
         results=results,
         rules_applied=rules,
+        approvals=approvals,
         note=note,
         job_id=job_id,
         based_on_version_id=based_on,
@@ -193,7 +195,7 @@ def detect_and_store_fields(db: Session, doc: Document, version: DocumentVersion
             page=f.page, rect=f.rect, confidence=f.confidence, source=f.source, group=f.group, match=f.match,
         ))
     doc.field_summary = field_service.summarise_fields(detected)
-    doc.validation = validate_invoice(detected, is_invoice=doc.category in INVOICE_CATEGORIES)
+    doc.validation = validate_invoice(detected, is_invoice=doc.category in INVOICE_CATEGORIES, company=doc.company)
     return detected
 
 
@@ -268,7 +270,7 @@ def refresh_analysis(db: Session, doc: Document, version: DocumentVersion, data:
         if doc.ocr_data:
             text += "\n" + " ".join(w["text"] for words in doc.ocr_data.values() for w in words)
         doc.category = guess_category(detected, text, doc.company)
-        doc.validation = validate_invoice(detected, is_invoice=doc.category in INVOICE_CATEGORIES)
+        doc.validation = validate_invoice(detected, is_invoice=doc.category in INVOICE_CATEGORIES, company=doc.company)
     summary = doc.field_summary or {}
     doc.invoice_number = (summary.get("invoice_number") or None)
     doc.invoice_date = parse_date(summary.get("invoice_date"))

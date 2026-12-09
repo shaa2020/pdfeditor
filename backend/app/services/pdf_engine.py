@@ -2058,20 +2058,33 @@ def page_texts(data: bytes) -> list[str]:
 
 
 def compare_documents(a: bytes, b: bytes) -> list[dict[str, Any]]:
-    """Line-level text diff per page between two PDF versions."""
+    """Line-level text diff per page between two PDF versions, with where each line sits.
+
+    removed/added keep the plain text lines; removed_lines/added_lines add their
+    rectangles (on the page of version a and b respectively) for highlighting.
+    """
     import difflib
 
-    ta, tb = page_texts(a), page_texts(b)
+    da, db_ = open_pdf(a), open_pdf(b)
+    try:
+        la, lb = extract_lines(da), extract_lines(db_)
+        pages = max(da.page_count, db_.page_count)
+    finally:
+        da.close()
+        db_.close()
     result = []
-    for i in range(max(len(ta), len(tb))):
-        la = (ta[i] if i < len(ta) else "").splitlines()
-        lb = (tb[i] if i < len(tb) else "").splitlines()
+    for i in range(pages):
+        pa = [ln for ln in la if ln.page == i and ln.text.strip()]
+        pb = [ln for ln in lb if ln.page == i and ln.text.strip()]
+        ta = [" ".join(ln.text.split()) for ln in pa]
+        tb = [" ".join(ln.text.split()) for ln in pb]
         removed, added = [], []
-        for line in difflib.ndiff(la, lb):
-            if line.startswith("- "):
-                removed.append(line[2:])
-            elif line.startswith("+ "):
-                added.append(line[2:])
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ta, tb, autojunk=False).get_opcodes():
+            if tag in ("replace", "delete"):
+                removed += [{"text": ta[k], "rect": [round(v, 2) for v in pa[k].bbox]} for k in range(i1, i2)]
+            if tag in ("replace", "insert"):
+                added += [{"text": tb[k], "rect": [round(v, 2) for v in pb[k].bbox]} for k in range(j1, j2)]
         if removed or added:
-            result.append({"page": i, "removed": removed, "added": added})
+            result.append({"page": i, "removed": [r["text"] for r in removed], "added": [r["text"] for r in added],
+                           "removed_lines": removed, "added_lines": added})
     return result

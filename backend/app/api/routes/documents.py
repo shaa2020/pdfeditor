@@ -333,7 +333,8 @@ def update_document(document_id: uuid.UUID, body: DocumentUpdateIn, request: Req
         records = db.scalars(select(DetectedFieldRecord).where(
             DetectedFieldRecord.version_id == doc.current_version_id)).all()
         doc.validation = validate_invoice(doc_service.fields_from_records(records),
-                                          is_invoice=doc.category in doc_service.INVOICE_CATEGORIES)
+                                          is_invoice=doc.category in doc_service.INVOICE_CATEGORIES,
+                                          company=doc.company)
     audit(db, user, "document.updated", "document", doc.id, company_id=doc.company_id,
           summary=f"Updated {doc.filename}", details=changes, request=request)
     db.commit()

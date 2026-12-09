@@ -21,7 +21,9 @@ DATE_VALUE = (
 )
 AMOUNT_VALUE = r"([-−]?\s*(?:€|EUR|\$|£)?\s*[-−]?\d{1,3}(?:[.,\s]\d{3})*(?:[.,]\d{2})(?:\s*(?:€|EUR))?)"
 IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}\s?(?:[A-Z0-9]{4}\s?){2,7}[A-Z0-9]{1,4})\b")
-VAT_RE = re.compile(r"\b((?:NL)\s?\d{9}\s?B\s?\d{2}|(?:BE)\s?0?\d{9,10}|(?:DE)\s?\d{9}|(?:GB)\s?\d{9,12})\b")
+VAT_RE = re.compile(r"\b((?:NL)\s?\d{9}\s?B\s?\d{2}|(?:BE)\s?0?\d{9,10}|(?:DE)\s?\d{9}|(?:GB)\s?\d{9,12}"
+                    r"|ATU\s?\d{8}|FR\s?[A-HJ-NP-Z0-9]{2}\s?\d{9}|LU\s?\d{8}|IT\s?\d{11}|ES\s?[A-Z0-9]\d{7}[A-Z0-9]"
+                    r"|DK\s?\d{8})\b")
 EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 POSTAL_RE = re.compile(r"\b(\d{4}\s?[A-Z]{2})\s+([A-Z][A-Za-z'\- ]{1,40})\b")
 PHONE_RE = re.compile(r"(\+?\d[\d\s\-()]{8,16}\d)")

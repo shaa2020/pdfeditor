@@ -152,6 +152,8 @@ class DocumentVersion(Base):
     changes: Mapped[list[Any] | None] = mapped_column(JSONType)
     results: Mapped[list[Any] | None] = mapped_column(JSONType)
     rules_applied: Mapped[list[Any] | None] = mapped_column(JSONType)
+    # who approved the edit: [{"step": "editor"|"second", "user_id", "name", "at"}]
+    approvals: Mapped[list[Any] | None] = mapped_column(JSONType)
     note: Mapped[str | None] = mapped_column(Text)
     based_on_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     job_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
@@ -214,6 +216,8 @@ class EditingJobItem(TimestampMixin, Base):
     results: Mapped[list[Any] | None] = mapped_column(JSONType)
     rule_overrides: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
     validation: Mapped[list[Any] | None] = mapped_column(JSONType)
+    # second-person approval of financial edits (see services/approvals.py)
+    approval: Mapped[dict[str, Any] | None] = mapped_column(JSONType)
     error: Mapped[str | None] = mapped_column(Text)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     result_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
@@ -256,6 +260,17 @@ class EditingRule(Base):
 
     job: Mapped[EditingJob | None] = relationship(back_populates="rules")
     template: Mapped[RuleTemplate | None] = relationship(back_populates="rules")
+
+
+class AppSetting(Base):
+    """Organisation-wide settings changed by admins in the app."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSONType)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 
 
 class AuditLog(Base):

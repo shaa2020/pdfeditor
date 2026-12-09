@@ -179,6 +179,7 @@ class VersionOut(ORM):
     changes: list[Any] | None = None
     results: list[Any] | None = None
     rules_applied: list[Any] | None = None
+    approvals: list[Any] | None = None
     created_by_name: str | None = None
 
 
@@ -271,6 +272,7 @@ class JobItemOut(ORM):
     results: list[Any] | None
     rule_overrides: dict[str, Any]
     validation: list[Any] | None
+    approval: dict[str, Any] | None = None
     error: str | None
     attempts: int
     result_version_id: uuid.UUID | None
@@ -373,6 +375,15 @@ class BulkDecisionIn(BaseModel):
     status: Literal["approved", "rejected", "pending"]
     change_ids: list[str] | None = None
     only_unflagged: bool = False
+
+
+class SecondApprovalIn(BaseModel):
+    decision: Literal["approve", "return"]
+    note: str | None = Field(default=None, max_length=500)
+
+
+class ApprovalSettingIn(BaseModel):
+    enabled: bool
 
 
 class ProcessIn(BaseModel):

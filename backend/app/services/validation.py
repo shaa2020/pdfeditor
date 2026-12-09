@@ -11,6 +11,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from app.services import checks
 from app.services.fields import DetectedField, _iban_valid
 
 MONTHS = {
@@ -94,7 +95,8 @@ def _best(fields: list[DetectedField], ftype: str) -> DetectedField | None:
     return max(cands, key=lambda f: f.confidence)
 
 
-def validate_invoice(fields: list[DetectedField], *, is_invoice: bool = True) -> list[dict[str, Any]]:
+def validate_invoice(fields: list[DetectedField], *, is_invoice: bool = True, company: Any = None,
+                     today: date | None = None) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
     get = lambda t: _best(fields, t)  # noqa: E731
 
@@ -115,22 +117,45 @@ def validate_invoice(fields: list[DetectedField], *, is_invoice: bool = True) ->
                 issues.append(_issue("invalid_due_date", "error", f"Due date '{due_f.value}' is not a valid date.",
                                      "due_date"))
             elif inv_date and due < inv_date:
-                issues.append(_issue("due_before_invoice", "warning", "Due date is before the invoice date.",
+                issues.append(_issue("due_before_invoice", "error",
+                                     f"The due date ({due_f.value}) is before the invoice date ({inv_date_f.value}).",
                                      "due_date"))
+            elif inv_date and (due - inv_date).days > 180:
+                issues.append(_issue("due_far_away", "info", f"The due date is {(due - inv_date).days} days after "
+                                     "the invoice date.", "due_date"))
         else:
             issues.append(_issue("missing_due_date", "info", "No due date was found.", "due_date"))
+        if inv_date and inv_date > (today or date.today()) and (inv_date - (today or date.today())).days > 1:
+            issues.append(_issue("invoice_date_future", "warning", f"The invoice date ({inv_date_f.value}) is in "
+                                 "the future.", "invoice_date"))
 
         for ftype, label in (("vat_number", "VAT number"), ("kvk_number", "KVK number"), ("iban", "IBAN")):
             if not get(ftype):
                 issues.append(_issue(f"missing_{ftype}", "warning", f"{label} of the supplier was not found.", ftype))
 
+    seen: set[tuple[str, str]] = set()
     for f in fields:
-        if f.field_type == "iban" and not _iban_valid(f.value):
-            issues.append(_issue("invalid_iban", "error", f"IBAN '{f.value}' has an invalid checksum.", "iban"))
-        if f.field_type == "vat_number" and f.value.upper().startswith("NL"):
-            if not re.fullmatch(r"NL\d{9}B\d{2}", re.sub(r"\s", "", f.value.upper())):
-                issues.append(_issue("invalid_vat_number", "warning", f"VAT number '{f.value}' does not match the "
-                                     "Dutch format NL000000000B00.", "vat_number"))
+        key = (f.field_type, checks.compact(f.value))
+        if key in seen:
+            continue
+        seen.add(key)
+        if f.field_type == "iban":
+            length = checks.iban_length_problem(f.value)
+            if length:
+                issues.append(_issue("invalid_iban", "error", f"IBAN '{f.value}' is not valid: {length}.", "iban"))
+            elif not _iban_valid(f.value):
+                issues.append(_issue("invalid_iban", "error", f"IBAN '{f.value}' is not valid: the check digits "
+                                     "don't match, so it probably contains a typo.", "iban"))
+        if f.field_type == "vat_number":
+            problem = checks.vat_format_problem(f.value)
+            if problem:
+                issues.append(_issue("invalid_vat_number", "warning", f"VAT number '{f.value}' looks wrong: "
+                                     f"{problem}.", "vat_number"))
+        if f.field_type == "kvk_number":
+            problem = checks.kvk_problem(f.value)
+            if problem:
+                issues.append(_issue("invalid_kvk_number", "warning", f"KvK number '{f.value}' looks wrong: "
+                                     f"{problem}.", "kvk_number"))
         if f.source == "ocr" and f.confidence < 0.7:
             issues.append(_issue("low_ocr_confidence", "warning", f"{f.label} '{f.value}' was recognised with low "
                                  "OCR confidence.", f.field_type))
@@ -177,6 +202,11 @@ def validate_invoice(fields: list[DetectedField], *, is_invoice: bool = True) ->
         issues.append(_issue("subtotal_mismatch", "warning",
                              f"Line amounts add up to {line_sum:.2f}, but the subtotal shows {subtotal:.2f}.",
                              "subtotal"))
+    values: dict[str, list[str]] = {}
+    for f in fields:
+        if f.field_type in ("iban", "vat_number", "kvk_number"):
+            values.setdefault(f.field_type, []).append(f.value)
+    issues += checks.company_issues(values, company)
     return issues
 
 

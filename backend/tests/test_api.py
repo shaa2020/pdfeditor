@@ -520,3 +520,119 @@ def test_undo_restores_change_list(client):
 def test_font_list(client):
     names = [f["name"] for f in client.get("/api/fonts").json()]
     assert names[:3] == ["Helvetica", "Times", "Courier"]
+
+
+def _login_as(email, password):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    c = TestClient(app)
+    c.__enter__()
+    assert c.post("/api/auth/login", json={"email": email, "password": password}).status_code == 200
+    return c
+
+
+def _ensure_checker(client):
+    r = client.post("/api/auth/users", json={"email": "checker@example.com", "password": "Checker12345",
+                                             "full_name": "Chris Checker", "role": "editor"})
+    assert r.status_code in (200, 201, 400, 409), r.text
+    return _login_as("checker@example.com", "Checker12345")
+
+
+def test_financial_edits_need_a_second_person(client):
+    checker = _ensure_checker(client)
+    doc, base = _single(client, "four-eyes.pdf")
+    job_id = base.split("/")[3]
+    fields = client.get(f"{base}/fields").json()
+    total = next(f for f in fields if f["field_type"] == "total")
+    item = client.post(f"{base}/changes/field", json={"field_id": total["id"], "new_value": "€ 999.00"}).json()
+    assert item["changes"][0]["financial"] is True
+    client.post(f"{base}/changes/decide", json={"status": "approved"})
+    state = client.get(f"{base}/approval").json()
+    assert state["required"] is True and state["financial_ids"] == [item["changes"][0]["id"]]
+
+    job = client.post(f"{base}/commit").json()
+    assert job["status"] == "awaiting_approval"
+    assert job["items"][0]["approval"]["submitted_by_name"] == "Admin"
+    assert len(client.get(f"/api/documents/{doc['id']}").json()["versions"]) == 1  # nothing saved yet
+    # locked while waiting, and the editor cannot approve their own edit
+    assert client.post(f"{base}/changes/field", json={"field_id": total["id"], "new_value": "1"}).status_code == 409
+    assert client.post(f"{base}/approval", json={"decision": "approve"}).status_code == 403
+
+    waiting = checker.get("/api/approvals").json()
+    mine = next(w for w in waiting if w["document"]["id"] == doc["id"])
+    assert mine["mine"] is False and mine["financial"][0]["to"] == "€ 999.00"
+    assert checker.get(f"{base}/approval").json()["can_decide"] is True
+    # the reviewer opening the editor resumes the same job
+    assert checker.post("/api/jobs", json={"kind": "single", "document_ids": [doc["id"]]}).json()["id"] == job_id
+
+    # sent back with a note, then resubmitted and approved
+    job = checker.post(f"{base}/approval", json={"decision": "return", "note": "Check the VAT too"}).json()
+    assert job["status"] == "draft" and job["items"][0]["approval"]["status"] == "returned"
+    assert client.post(f"{base}/commit").json()["status"] == "awaiting_approval"
+    job = checker.post(f"{base}/approval", json={"decision": "approve", "note": "OK"}).json()
+    assert job["status"] == "completed"
+    versions = client.get(f"/api/documents/{doc['id']}").json()["versions"]
+    assert len(versions) == 2
+    steps = [(a["step"], a["name"]) for a in versions[1]["approvals"]]
+    assert steps == [("editor", "Admin"), ("second", "Chris Checker")]
+    assert versions[1]["created_by_name"] == "Admin"
+    actions = [a["action"] for a in client.get("/api/audit", params={"entity_id": doc["id"]}).json()["items"]]
+    assert {"edit.submitted_for_approval", "edit.returned", "edit.second_approval"} <= set(actions)
+    history = [h["action"] for h in job["items"][0]["approval"]["history"]]
+    assert history == ["submitted", "returned", "submitted", "approved"]
+    checker.__exit__(None, None, None)
+
+
+def test_non_financial_edits_and_setting_off_save_directly(client):
+    checker = _ensure_checker(client)
+    _doc, base = _single(client, "plain.pdf")
+    fields = client.get(f"{base}/fields").json()
+    customer = next(f for f in fields if f["field_type"] == "customer_name")
+    client.post(f"{base}/changes/field", json={"field_id": customer["id"], "new_value": "Smith Retail B.V."})
+    client.post(f"{base}/changes/decide", json={"status": "approved"})
+    assert client.post(f"{base}/commit").json()["status"] == "completed"
+
+    assert checker.put("/api/approvals/settings", json={"enabled": False}).status_code == 403
+    assert client.put("/api/approvals/settings", json={"enabled": False}).json()["enabled"] is False
+    try:
+        _doc, base = _single(client, "off.pdf")
+        total = next(f for f in client.get(f"{base}/fields").json() if f["field_type"] == "total")
+        client.post(f"{base}/changes/field", json={"field_id": total["id"], "new_value": "€ 1.00"})
+        client.post(f"{base}/changes/decide", json={"status": "approved"})
+        assert client.post(f"{base}/commit").json()["status"] == "completed"
+    finally:
+        client.put("/api/approvals/settings", json={"enabled": True})
+    checker.__exit__(None, None, None)
+
+
+def test_live_checks_follow_the_edits(client):
+    _doc, base = _single(client, "checks.pdf")
+    first = client.get(f"{base}/checks").json()
+    assert first["edited"] is False
+    assert not [i for i in first["issues"] if i["code"] in ("invalid_iban", "due_before_invoice")]
+    fields = client.get(f"{base}/fields").json()
+    iban = next(f for f in fields if f["field_type"] == "iban")
+    due = next(f for f in fields if f["field_type"] == "due_date")
+    client.post(f"{base}/changes/field", json={"field_id": iban["id"], "new_value": "NL91ABNA0417164301"})
+    client.post(f"{base}/changes/field", json={"field_id": due["id"], "new_value": "01-01-2026"})
+    after = client.get(f"{base}/checks").json()
+    codes = {i["code"] for i in after["issues"]}
+    assert after["edited"] and {"invalid_iban", "due_before_invoice"} <= codes
+
+
+def test_compare_reports_line_positions(client):
+    doc = upload(client, [("cmp.pdf", make_invoice())])[0]["document"]
+    v1 = doc["current_version_id"]
+    job = client.post("/api/jobs", json={"kind": "single", "document_ids": [doc["id"]]}).json()
+    base = f"/api/jobs/{job['id']}/items/{job['items'][0]['id']}"
+    customer = next(f for f in client.get(f"{base}/fields").json() if f["field_type"] == "customer_name")
+    client.post(f"{base}/changes/field", json={"field_id": customer["id"], "new_value": "Smith Retail B.V."})
+    client.post(f"{base}/changes/decide", json={"status": "approved"})
+    client.post(f"{base}/commit")
+    v2 = client.get(f"/api/documents/{doc['id']}").json()["current_version_id"]
+    pages = client.get(f"/api/documents/{doc['id']}/compare", params={"a": v1, "b": v2}).json()["pages"]
+    added = pages[0]["added_lines"]
+    assert any("Smith Retail" in a["text"] for a in added) and len(added[0]["rect"]) == 4
+    assert any("Jansen Retail" in r["text"] for r in pages[0]["removed_lines"])

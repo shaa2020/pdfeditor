@@ -283,8 +283,8 @@ def preview_item_rules(job: EditingJob, item: EditingJobItem) -> None:
 # --------------------------------------------------------------------------------------
 
 
-def commit_item(db: Session, item: EditingJobItem, user: User | None, *, rules: list[dict[str, Any]] | None = None
-                ) -> None:
+def commit_item(db: Session, item: EditingJobItem, user: User | None, *, rules: list[dict[str, Any]] | None = None,
+                approvals: list[dict[str, Any]] | None = None) -> None:
     """Apply approved changes and store the result as a new document version."""
     doc: Document = item.document
     approved = [c for c in item.changes or [] if c.get("status") == "approved"]
@@ -307,9 +307,11 @@ def commit_item(db: Session, item: EditingJobItem, user: User | None, *, rules: 
     version = doc_service.create_version(
         db, doc, out, kind="edited", user=user, changes=approved, results=result_dicts, rules=rules,
         note=f"{len(approved)} change(s) applied", job_id=item.job_id, based_on=item.base_version_id,
+        approvals=approvals,
     )
     edited_fields = doc_service.detect_and_store_fields(db, doc, version, out)
-    validation = validate_invoice(edited_fields, is_invoice=doc.category in doc_service.INVOICE_CATEGORIES)
+    validation = validate_invoice(edited_fields, is_invoice=doc.category in doc_service.INVOICE_CATEGORIES,
+                                  company=doc.company)
     validation += compare_field_sets(original_fields, edited_fields)
     doc.validation = validation
     summary = doc.field_summary or {}
@@ -325,7 +327,8 @@ def commit_item(db: Session, item: EditingJobItem, user: User | None, *, rules: 
           summary=f"{len(approved)} change(s) applied to {doc.filename} (version {version.version_number})",
           details={"version": version.version_number, "job_id": str(item.job_id),
                    "changes": [{"from": c["original_text"], "to": c["new_text"], "page": c["page"] + 1}
-                               for c in approved]})
+                               for c in approved],
+                   "approvals": approvals})
 
 
 def _fields_for_version(db: Session, doc: Document, version_id):
