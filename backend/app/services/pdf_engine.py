@@ -1032,7 +1032,9 @@ def _supports_latin(text: str) -> bool:
 # Full fonts installed on the server, used when an embedded (subset) font lacks a
 # character the user typed. Metric-compatible open fonts stand in for common
 # commercial ones (same character widths, so nothing shifts).
-FONT_DIRS = ["/usr/share/fonts", "/usr/local/share/fonts"]
+FONT_DIRS = ["/usr/share/fonts", "/usr/local/share/fonts",
+             # bundled with the app, for hosts without system fonts (a plain Python function)
+             str(__import__("pathlib").Path(__file__).resolve().parents[2] / "fonts")]
 _FONT_ALIASES = {
     "arial": "liberationsans", "arialmt": "liberationsans", "helvetica": "liberationsans",
     "helveticaneue": "liberationsans", "arimo": "liberationsans", "nimbussans": "liberationsans",

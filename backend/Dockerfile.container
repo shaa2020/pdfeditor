@@ -1,3 +1,5 @@
+# Not used while Vercel's container builder fails ("overlay is not supported over overlayfs").
+# To run as a container again (OCR of scanned PDFs needs Tesseract), rename back to Dockerfile.vercel.
 # Container image for Vercel Functions: same app as the Python function, plus
 # Tesseract so OCR of scanned PDFs works. Vercel routes traffic to port 80.
 FROM python:3.12-slim
