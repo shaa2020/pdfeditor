@@ -249,3 +249,28 @@ def test_weight_total_follows_the_line_weights():
     new = {p.field_type: p.new for p in propose_totals(fields, edit)}
     assert new["quantity_total"] == "35,0700"
 
+
+def test_pack_size_column_and_subtotal_printed_twice():
+    from app.services.samples import make_cash_and_carry_invoice
+    from app.services.totals import propose_totals
+
+    found = _detect(make_cash_and_carry_invoice())
+    rows = {}
+    for f in found:
+        if f.group:
+            rows.setdefault(f.group, {})[f.field_type] = f.value
+    assert rows["line_2"] == {"line_item_description": "Kipburger krokant", "line_item_quantity": "5.00",
+                              "line_item_unit_price": "€ 6.49", "line_item_amount": "€ 32.45"}
+    single = [(f.field_type, f.value) for f in found if not f.group and f.field_type in
+              ("subtotal", "vat_percentage", "vat_amount", "total")]
+    assert single == [("subtotal", "€ 43.24"), ("subtotal", "€ 43.24"), ("vat_percentage", "9%"),
+                      ("vat_amount", "€ 3.89"), ("total", "€ 47.13")]
+    fields = [dict(f.to_dict(), id=str(i)) for i, f in enumerate(found)]
+    price = next(f for f in fields if f["group"] == "line_2" and f["field_type"] == "line_item_unit_price")
+    notes = []
+    props = propose_totals(fields, [{"field_id": price["id"], "new_text": "7", "status": "pending"}], notes=notes)
+    assert notes == []
+    assert sorted((p.field_type, p.new) for p in props) == [
+        ("line_item_amount", "€ 35.00"), ("subtotal", "€ 45.79"), ("subtotal", "€ 45.79"),
+        ("total", "€ 49.91"), ("vat_amount", "€ 4.12")]
+

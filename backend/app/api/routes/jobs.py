@@ -716,18 +716,20 @@ def apply_calculator(job_id: uuid.UUID, item_id: uuid.UUID, body: CalculatorAppl
     # "BTW 9% over €881,30": the amount the VAT is charged on follows the subtotal set in the calculator
     sub = next((c for c in body.cells if c.col == "subtotal"), None)
     if sub:
-        changes = [c for c in changes if c.get("calc_cell") != ["totals", "vat_base"]]
+        changes = [c for c in changes if (c.get("calc_cell") or [""])[0:1] != ["totals"] or
+                   not str(c["calc_cell"][1]).startswith("follow:")]
         hint = calc_service.money_hint([{"field_type": r.field_type, "value": r.value} for r in records.values()])
         old, new = calc_service.parse_amount(sub.original, hint), calc_service.parse_amount(sub.value, hint)
         for rec in records.values():
-            base = calc_service.parse_amount(rec.value, hint) if rec.field_type == "vat_base" else None
+            follows = rec.field_type == "vat_base" or (rec.field_type == "subtotal" and str(rec.id) != str(sub.field_id))
+            base = calc_service.parse_amount(rec.value, hint) if follows else None
             if base is None or old is None or new is None or abs(base - old) > Decimal("0.01") or new == old:
                 continue
             value = calc_service.format_like(rec.value, new, hint)
             change = editing.change_for_field(rec.match, value, rec.field_type)
             change.update(field_id=str(rec.id), field_label=rec.label, source="calculator",
-                          calc_cell=["totals", "vat_base"], calc_old=rec.value, calc_new=value,
-                          calc_label=rec.label, calc_type="vat_base", calc_locked=False, auto="calculator",
+                          calc_cell=["totals", f"follow:{rec.id}"], calc_old=rec.value, calc_new=value,
+                          calc_label=rec.label, calc_type=rec.field_type, calc_locked=False, auto="calculator",
                           calc_reason=f"Equal to the subtotal {sub.value}", needs_review=False,
                           warnings=[f"Calculated in the calculator: equal to the subtotal {sub.value}."])
             changes = [c for c in changes if c.get("field_id") != str(rec.id)]

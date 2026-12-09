@@ -50,7 +50,8 @@ LABELLED_FIELDS: dict[str, tuple[str, str, str]] = {
         r"((?=[A-Za-z0-9\-/._]*\d)[A-Za-z0-9][A-Za-z0-9\-/._]{1,30})",
         "Reference",
     ),
-    "subtotal": (r"(sub\s*total|subtotaal|totaal\s*excl\.?(?:\s*btw)?|total\s*excl\.?(?:\s*vat)?)", AMOUNT_VALUE,
+    "subtotal": (r"(sub\s*total|subtotaal|totaal(?:bedrag)?\s*excl\.?(?:\s*btw)?|total(?:\s*amount)?\s*excl\.?"
+                 r"(?:\s*vat)?)", AMOUNT_VALUE,
                  "Subtotal"),
     "vat_amount": (
         r"((?:vat|btw|tax)\s*(?:\(?\s*\d{1,2}(?:[.,]\d+)?\s*%\s*\)?)?(?:\s*amount)?)",
@@ -58,7 +59,8 @@ LABELLED_FIELDS: dict[str, tuple[str, str, str]] = {
         "VAT amount",
     ),
     "total": (
-        r"((?:grand\s*)?total(?:\s*(?:amount|due|incl\.?(?:\s*vat)?))?|totaal(?:\s*(?:bedrag|incl\.?(?:\s*btw)?))?|"
+        r"((?:grand\s*)?total(?:\s*(?:amount|due))?(?:\s*incl\.?(?:\s*vat)?)?|"
+        r"totaal(?:\s*bedrag)?(?:\s*incl\.?(?:\s*btw)?)?|"
         r"amount\s*due|te\s*betalen)",
         AMOUNT_VALUE,
         "Total",
@@ -70,6 +72,10 @@ LABELLED_FIELDS: dict[str, tuple[str, str, str]] = {
     "bic": (r"(bic|swift)", r"([A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)", "BIC / SWIFT"),
 }
 
+SUBTOTAL_WORDS = re.compile(r"\b(sub\s*total|subtotaal|tot(?:aal)?\.?\s*ex(?:cl)?\b|total\s*ex(?:cl)?\b|"
+                            r"netto|excl)", re.I)
+# "9%   € 3.89": a VAT line labelled with only its rate
+VAT_RATE_ONLY_RE = re.compile(r"^\s*(?:(?:btw|vat|tax)\s*)?(?P<pct>\d{1,2}(?:[.,]\d+)?)\s*%\s*:?\s*$", re.I)
 VAT_OVER_RE = re.compile(rf"\b(?:btw|vat|tax)\b[^%\d\n]{{0,30}}?\(?\s*(?P<pct>\d{{1,2}}(?:[.,]\d+)?)\s*(?P<pctsign>%)\s*\)?"
                          rf"\s*(?:over|on|of|van|op|from|excl\.?)\s*(?P<base>{AMOUNT_VALUE[1:-1]})", re.I)
 
@@ -247,6 +253,15 @@ def detect_fields(lines: list[Line], page_widths: dict[int, float], company_name
         for line in page_lines:
             text = line.text
             # "BTW Laag (9,0%) over €881,30    €79,32": rate, the amount it is charged on, and the VAT
+            rm = VAT_RATE_ONLY_RE.match(text)
+            if rm:
+                nb = _right_neighbour(line, page_lines)
+                nm = re.match(rf"\s*{AMOUNT_VALUE}\s*$", nb.text) if nb else None
+                if nb and nm:
+                    add(_field("vat_percentage", line, rm.start("pct"), len(text.rstrip()), 0.8, width, page_lines),
+                        (id(line), rm.start("pct")))
+                    add(_field("vat_amount", nb, nm.start(1), nm.end(1), 0.8, width, page_lines), (id(nb), nm.start(1)))
+                    continue
             vm = VAT_OVER_RE.search(text)
             if vm:
                 add(_field("vat_percentage", line, vm.start("pct"), vm.end("pctsign"), 0.85, width, page_lines),
@@ -273,6 +288,9 @@ def detect_fields(lines: list[Line], page_widths: dict[int, float], company_name
                 if ftype == "invoice_date" and re.search(r"(due|verval)\s*$", text[: lm.start()], re.I):
                     continue
                 if ftype == "total" and re.search(r"sub\s*$", text[: lm.start()], re.I):
+                    continue
+                # "Totaalbedrag incl. BTW" / "Totaal excl. BTW" name a total, not the VAT
+                if ftype == "vat_amount" and re.search(r"(totaal|total|incl|excl|subtot)", text[: lm.start()], re.I):
                     continue
                 if ftype == "invoice_date" and re.match(r"(due|verval)", text[lm.start():], re.I):
                     continue
@@ -372,6 +390,8 @@ class _Cell:
 
 
 def _cells(line: Line) -> list[_Cell]:
+    if not line.text.strip():
+        return []  # only spaces: nothing to read
     return [_Cell(line, a, b) for a, b in line_segments(line)] or [_Cell(line, 0, len(line.text))]
 
 
@@ -419,10 +439,11 @@ def _detect_line_items(page_lines: list[Line], width: float, taken: set,
     heads: list[tuple[str, _Cell]] = []
     for i, band in enumerate(bands):
         found = [(header_role(c.text, custom_headers), c) for ln in band for c in _cells(ln)]
-        found = [(k, c) for k, c in found if k]
-        keys = {k for k, _ in found}
+        keys = {k for k, _ in found if k}
         if "description" in keys and len(keys) >= 3 and ("amount" in keys or "unit_price" in keys):
-            header_idx, heads = i, found
+            header_idx = i
+            heads = [(k or f"other{n}", c) for n, (k, c) in enumerate(found)
+                     if k or re.search(r"[A-Za-z]{3}", c.text)]
             break
     if header_idx is None:
         return result
@@ -432,7 +453,7 @@ def _detect_line_items(page_lines: list[Line], width: float, taken: set,
     header_of: dict[str, _Cell] = {}
     for key, cell in sorted(heads, key=lambda kc: kc[1].bbox[0]):
         name = key if key not in centers else f"{key}#{sum(n.startswith(key) for n in names) + 1}"
-        if key != "quantity" and key in centers:
+        if key != "quantity" and key in centers or key in TABLE_HEADERS and key != "quantity" and key in names:
             continue
         names.append(name)
         centers[name] = (cell.bbox[0] + cell.bbox[2]) / 2
@@ -461,6 +482,9 @@ def _detect_line_items(page_lines: list[Line], width: float, taken: set,
         desc = cols.get("description")
         if _TOTAL_WORDS.search(" ".join(ln.text for ln in band)) and not (desc and has_money and not
                                                                            _TOTAL_WORDS.search(desc.text)):
+            label = " ".join(c.text for k, c in cols.items() if k != "amount")
+            if rows and "amount" in cols and not desc and SUBTOTAL_WORDS.search(label):
+                sum_row = {"amount": cols["amount"]}  # "Totaal ex." under the lines: a subtotal
             break
         if not has_money:
             if rows and not any(ln.text.strip() for ln in band):

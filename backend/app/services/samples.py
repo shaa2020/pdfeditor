@@ -243,3 +243,41 @@ def make_pieces_and_kg_invoice() -> bytes:
     out = doc.tobytes()
     doc.close()
     return out
+
+
+def make_cash_and_carry_invoice() -> bytes:
+    """Dot decimals ("€ 10.79"), an "Inhoud" (pack size) column next to "Aantal", blank text lines, the
+    subtotal printed twice ("Totaal ex." under the lines and "Totaalbedrag excl. BTW") and a VAT line
+    labelled only "9%"."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    _write(page, 26, 137, " ")  # lines of only spaces, as some generators write them
+    _write(page, 26, 137, "Voorbeeld Klant B.V.", 10)
+    _write(page, 413, 137, "Factuur Nr", 10)
+    _write(page, 507, 137, "2500001", 10)
+    y = 202
+    for x, h in ((26, "Artikel"), (298, "Aantal"), (343, "Inhoud"), (422, "Prijs"), (466, "BTW (%)")):
+        _write(page, x, y, h, 9, "hebo")
+    _right(page, 570, y, "Totaal", "hebo", 9)
+    _write(page, 23, 212, "  ")
+    _write(page, 26, 223, "Besteldatum", 8)
+    _write(page, 126, 223, "22-01-2025", 8, "hebo")
+    for y, desc, qty, pack, price, amount in ((237, "Burger broodjes", "1.00", "8 x 6 stuks", "€ 10.79", "€ 10.79"),
+                                              (248, "Kipburger krokant", "5.00", "1 kilo", "€ 6.49", "€ 32.45")):
+        _write(page, 26, y, desc, 8)
+        _write(page, 298, y, qty, 8)
+        _write(page, 343, y, pack, 8)
+        _right(page, 444, y, price, size=8)
+        _write(page, 482, y, "9", 8)
+        _right(page, 569, y, amount, size=8)
+    _write(page, 470, 259, "Totaal ex.", 8)
+    _right(page, 569, 259, "€ 43.24", size=8)
+    _right(page, 457, 270, "Totaalbedrag excl. BTW", size=9)
+    _right(page, 571, 270, "€ 43.24", size=9)
+    _right(page, 457, 282, "9%", size=9)
+    _right(page, 571, 282, "€ 3.89", size=9)
+    _right(page, 457, 295, "Totaalbedrag incl. BTW", size=9)
+    _right(page, 572, 297, "€ 47.13", "hebo", 12)
+    out = doc.tobytes()
+    doc.close()
+    return out

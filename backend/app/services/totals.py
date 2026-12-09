@@ -206,12 +206,16 @@ def propose_totals(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
                          " isn't recalculated.")
 
     # 2b. "BTW 9% over €881,30": the amount the VAT is charged on follows the subtotal
-    base_line = _best(fields, "vat_base")
-    if base_line and subtotal_f and str(subtotal_f["id"]) in edited:
-        b_o, s_o = amount(str(base_line["id"]), True), amount(str(subtotal_f["id"]), True)
-        s_now = amount(str(subtotal_f["id"]))
-        if None not in (b_o, s_o, s_now) and abs(b_o - s_o) <= TOLERANCE:
-            propose(base_line, s_now, f"Equal to the subtotal {shown(str(subtotal_f['id']))}", "Equal to the subtotal")
+    # (and so does the subtotal printed a second time: "Totaal ex." and "Totaalbedrag excl. BTW")
+    followers = [f for f in fields if f["field_type"] == "vat_base" or
+                 (subtotal_f and f["field_type"] == "subtotal" and str(f["id"]) != str(subtotal_f["id"]))]
+    if subtotal_f and str(subtotal_f["id"]) in edited:
+        s_o, s_now = amount(str(subtotal_f["id"]), True), amount(str(subtotal_f["id"]))
+        for base_line in followers:
+            b_o = amount(str(base_line["id"]), True)
+            if None not in (b_o, s_o, s_now) and abs(b_o - s_o) <= TOLERANCE:
+                propose(base_line, s_now, f"Equal to the subtotal {shown(str(subtotal_f['id']))}",
+                        "Equal to the subtotal")
 
     # 3. VAT amount = subtotal x VAT rate
     base_f = subtotal_f
