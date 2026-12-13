@@ -61,7 +61,7 @@ function EditInvoiceContent() {
     try {
       await api.put(`/invoices/${params.invoiceId}`, { customer_id: customerId, invoice_date: invoiceDate, due_date: dueDate,
         currency: currency.toUpperCase(), notes: notes || null, terms: terms || null,
-        lines: lines.map(({ key, product_id, ...row }) => ({ ...row, product_id: product_id || null })) });
+        lines: lines.map(({ product_id, ...row }) => ({ ...row, product_id: product_id || null })) });
       router.push(`/invoices/${params.invoiceId}`);
     } catch (e) { setError(e instanceof Error ? e.message : "Could not save this invoice."); setBusy(false); }
   }

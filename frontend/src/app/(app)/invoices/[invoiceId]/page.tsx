@@ -21,7 +21,7 @@ type Invoice = {
   paid_total: string; balance_due: string; notes?: string | null; terms?: string | null;
   seller: Record<string, string | null>; customer: Record<string, string | null>;
   lines: { id: string; description: string; quantity: string; unit: string; unit_price: string; tax_rate: string; line_subtotal: string; line_tax: string; line_total: string }[];
-  payments: Payment[]; issued_at?: string | null; updated_at?: string | null;
+  payments: Payment[]; issued_at?: string | null; sent_at?: string | null; updated_at?: string | null;
 };
 
 function money(value: string, currency: string) {

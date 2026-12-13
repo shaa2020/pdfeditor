@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Building2, Plus, Search, UserRound } from "lucide-react";
+import { Plus, Search, UserRound } from "lucide-react";
 import { EmptyState, ErrorBox, PageHeader } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
