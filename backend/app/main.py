@@ -76,6 +76,11 @@ def fonts():
     return font_families()
 
 
+@app.get("/")
+def root():
+    return {"status": "ok", "service": "DocuFlow API", "health": "/api/health", "docs": "/api/docs"}
+
+
 @app.get("/api/health")
 def health(deep: bool = False):
     out = {"status": "ok", "ocr_available": ocr_service.ocr_available(), "task_backend": settings.task_backend,
