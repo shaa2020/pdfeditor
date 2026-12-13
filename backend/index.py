@@ -1,3 +1,5 @@
-"""Entry point for serverless hosts (Vercel detects the ASGI `app` here)."""
+"""Vercel's FastAPI entry point when the backend directory is the project root."""
 
-from app.main import app  # noqa: F401
+from app.main import app
+
+__all__ = ["app"]

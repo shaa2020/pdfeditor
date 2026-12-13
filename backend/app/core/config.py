@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     allow_registration: bool = False  # the very first user can always register (becomes admin)
     cors_origins: list[str] = ["http://localhost:3000"]
 
+    # Transactional email (sent over HTTPS so it also works on Vercel functions).
+    resend_api_key: str | None = None
+    email_from: str | None = None
+
     @model_validator(mode="after")
     def _require_real_secret(self):
         self.database_url = normalize_database_url(self.database_url)
@@ -93,3 +97,4 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
