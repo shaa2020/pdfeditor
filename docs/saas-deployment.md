@@ -1,46 +1,57 @@
-# DocuFlow SaaS deployment
+# Deploy the full DocuFlow repository with Vercel
 
-DocuFlow can be deployed as two Vercel projects from the same GitHub repository. The frontend and API are separate projects so the existing Next.js `/api/*` proxy can keep the browser on one origin and preserve its secure session cookie.
+DocuFlow is one GitHub repository with two applications: a Next.js web app in `frontend/` and a FastAPI API in `backend/`. Vercel needs **two projects connected to the same repository**, each with its own Root Directory. This deploys the complete app without splitting the Git repository. The frontend and API talk over HTTPS, and the browser remains on the frontend domain.
 
-## 1. Deploy the API
+## 1. Connect the repository twice
 
-Create a Vercel project for this repository and set its **Root Directory** to `backend`.
+In Vercel, choose **Add New → Project**, import `shaa2020/pdfeditor`, and create:
 
-Configure these environment variables for Preview and Production:
-
-| Variable | Required | Purpose |
+| Vercel project | Root Directory | Framework |
 | --- | --- | --- |
-| `DATABASE_URL` | Yes | PostgreSQL connection string. Use a pooled TLS connection supported by your provider. |
-| `SECRET_KEY` | Yes | Random secret of at least 32 characters. |
-| `ENVIRONMENT` | Yes | Set to `production`. |
-| `COOKIE_SECURE` | Yes | Set to `true` for HTTPS. |
-| `AUTO_MIGRATE` | Yes | Set to `true` for the first deployment so the API applies Alembic migrations during startup. You can leave it on; startup checks are protected against concurrent cold starts. |
-| `STORAGE_BACKEND` | Yes | Set to `supabase` for durable files; Vercel's function filesystem is temporary. |
-| `SUPABASE_URL` | When using Supabase storage | Supabase project URL. |
-| `SUPABASE_SECRET_KEY` | When using Supabase storage | Server-only Supabase service key. Never expose it to the browser. |
-| `SUPABASE_BUCKET` | No | Private storage bucket name; defaults to `documents`. |
-| `RESEND_API_KEY` | To email invoices | Resend API key. |
-| `EMAIL_FROM` | To email invoices | Verified sender, for example `Billing <billing@example.com>`. |
-| `ALLOW_REGISTRATION` | No | Set `true` only while onboarding new workspaces. |
+| `docuflow-web` | `frontend` | Next.js |
+| `docuflow-api` | `backend` | Other / FastAPI (Python) |
 
-The API health check is `/api/health`. Keep the database, storage keys, and email key in the API project's environment only.
+For both projects, keep the same Git repository and production branch. Vercel creates a separate Preview deployment for each project when that branch changes.
 
-## 2. Deploy the frontend
+The API entry point is `backend/index.py`; Vercel's Python runtime serves the FastAPI app. The existing `backend/Dockerfile` is for Docker hosts, not a Vercel build setting. Do not select a Container preset for this repository.
 
-Create a second Vercel project for the same repository and set its **Root Directory** to `frontend`. Vercel detects Next.js automatically. Set this environment variable to the deployed API origin, with no trailing slash:
+## 2. Configure the API project's environment
+
+Set these for **Preview and Production** in the `docuflow-api` project:
+
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string with TLS. Supabase `POSTGRES_URL` also works. |
+| `SECRET_KEY` | Random secret, at least 32 characters. |
+| `ENVIRONMENT` | `production` |
+| `COOKIE_SECURE` | `true` |
+| `AUTO_MIGRATE` | `true` |
+| `TASK_BACKEND` | `steps` for Vercel's short serverless jobs |
+| `STORAGE_BACKEND` | `supabase` |
+| `SUPABASE_URL` | Supabase project URL |
+| `SUPABASE_SECRET_KEY` | Server-only Supabase secret/service-role key |
+| `SUPABASE_BUCKET` | `documents` (optional; private bucket created on first upload) |
+| `RESEND_API_KEY` | Optional; required to email invoices |
+| `EMAIL_FROM` | Optional; sender address verified with Resend |
+
+Use a pooled PostgreSQL connection supported by Supabase. Never add database or Supabase secrets to the frontend project or any `NEXT_PUBLIC_*` variable. The function's local filesystem is temporary, so keep durable PDF storage in Supabase Storage.
+
+After deploying the API, open `https://<api-project>.vercel.app/api/health`. It should return JSON with `"status":"ok"`.
+
+## 3. Connect the frontend to the API
+
+In the `docuflow-web` project's **Settings → Environment Variables**, set:
 
 ```text
-API_URL=https://your-api-project.vercel.app
+API_URL=https://<api-project>.vercel.app
 ```
 
-Deploy Preview and Production separately and set the matching API origin for each environment.
+Set the Preview value to the API Preview URL and the Production value to the API Production URL. Do not add a trailing slash. This is a server-side Next.js rewrite: the browser calls same-origin `/api/*`, preserving the secure session cookie.
 
-## 3. First workspace and migration
+Redeploy the frontend after adding or changing `API_URL`. Open the frontend's Vercel Preview URL, register the first account (it becomes the workspace admin), and sign in. The Production deployment remains unchanged until you merge the feature branch and Vercel builds the production branch.
 
-Let the first API startup apply the migrations before inviting users. Existing data is assigned to one initial workspace. The first registered user becomes that workspace's administrator. To allow self-service workspaces, set `ALLOW_REGISTRATION=true`; each new registration creates a separate workspace. Turn it off when onboarding should be invite-only.
+## What runs on Vercel
 
-The browser account remains on the frontend domain. Next.js proxies API requests to the backend, so do not configure a browser-side API URL or expose server secrets as `NEXT_PUBLIC_*` variables.
+The invoice workflow, PDF editing, database-backed workspace data, and Supabase file storage run through the web and API projects. Vercel's Python functions do not include the Tesseract OCR binary from `backend/Dockerfile`; scanned-document OCR therefore needs the backend deployed on a Docker/container host. Celery workers also require a separate worker host; use `TASK_BACKEND=steps` on Vercel. For the full Docker-based feature set, deploy `backend/` from its existing Dockerfile to a container host, and keep the Next.js frontend on Vercel with `API_URL` pointing to that API.
 
-## Current SaaS scope
-
-The invoice workflow includes customer and product catalogs, draft and issued invoices, invoice PDFs, email delivery through Resend, and manual partial or full payment records. Payment-provider checkout, QR payment links, automatic bank/payment reconciliation, subscription billing, and country-specific tax/legal rules are not included yet. Set the legal invoice requirements for the operating country before using invoices for regulated business activity.
+Payment-provider checkout, QR payment links, automatic payment reconciliation, subscription billing, and country-specific tax/legal rules are not included yet. Set country-specific invoice requirements before using invoices for regulated business activity.
