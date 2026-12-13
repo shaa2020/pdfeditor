@@ -19,6 +19,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal
+from app.core.tenancy import set_workspace
 from app.models import Document, EditingJob, EditingJobItem, User
 from app.services import documents as doc_service
 from app.services import ocr as ocr_service
@@ -35,6 +36,7 @@ def run_ocr(document_id: str, user_id: str | None = None) -> None:
         doc = db.get(Document, uuid.UUID(document_id))
         if not doc:
             return
+        set_workspace(db, doc.workspace_id)
         doc.status = "analysing"
         doc.ocr_data = None
         doc.ocr_done = False
@@ -64,6 +66,7 @@ def ocr_step(document_id: str, budget_s: float | None = 12.0) -> dict:
         doc = db.scalars(select(Document).where(Document.id == uuid.UUID(document_id)).with_for_update()).first()
         if not doc:
             return {"pages_done": 0, "pages_total": 0, "finished": True}
+        set_workspace(db, doc.workspace_id)
         if doc.status != "analysing" or doc.ocr_done:
             db.commit()
             return ocr_progress(doc)
@@ -114,6 +117,10 @@ def job_step(job_id: str, user_id: str | None = None, budget_s: float = 15.0) ->
     db = SessionLocal()
     try:  # items left "processing" by an interrupted call go back to the queue
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=10)
+        job = db.get(EditingJob, uuid.UUID(job_id))
+        if not job:
+            return
+        set_workspace(db, job.workspace_id)
         for stuck in db.scalars(select(EditingJobItem).where(
                 EditingJobItem.job_id == uuid.UUID(job_id), EditingJobItem.status == "processing",
                 EditingJobItem.started_at < cutoff)):
@@ -124,6 +131,10 @@ def job_step(job_id: str, user_id: str | None = None, budget_s: float = 15.0) ->
     while processed == 0 or time.monotonic() - started < budget_s:
         db = SessionLocal()
         try:
+            job = db.get(EditingJob, uuid.UUID(job_id))
+            if not job:
+                return
+            set_workspace(db, job.workspace_id)
             # Claim one queued item; SKIP LOCKED keeps concurrent callers apart.
             item = db.scalars(select(EditingJobItem).where(
                 EditingJobItem.job_id == uuid.UUID(job_id), EditingJobItem.status == "queued")
@@ -149,6 +160,7 @@ def process_item(item_id: str, user_id: str | None = None) -> None:
         item = db.get(EditingJobItem, uuid.UUID(item_id))
         if not item:
             return
+        set_workspace(db, item.workspace_id)
         user = db.get(User, uuid.UUID(user_id)) if user_id else None
         job = item.job
         item.status = "processing"
@@ -191,6 +203,10 @@ def process_job(job_id: str, user_id: str | None = None, item_ids: list[str] | N
     db = SessionLocal()
     try:
         ids = item_ids
+        job = db.get(EditingJob, uuid.UUID(job_id))
+        if not job:
+            return
+        set_workspace(db, job.workspace_id)
         if ids is None:
             ids = [str(i) for i in db.scalars(select(EditingJobItem.id).where(
                 EditingJobItem.job_id == uuid.UUID(job_id), EditingJobItem.status == "queued"))]
@@ -238,6 +254,10 @@ try:  # register Celery tasks when celery is importable
         # fan out: one task per item so a crash in one document never blocks others
         db = SessionLocal()
         try:
+            job = db.get(EditingJob, uuid.UUID(job_id))
+            if not job:
+                return
+            set_workspace(db, job.workspace_id)
             ids = item_ids or [str(i) for i in db.scalars(select(EditingJobItem.id).where(
                 EditingJobItem.job_id == uuid.UUID(job_id), EditingJobItem.status == "queued"))]
         finally:
@@ -250,3 +270,4 @@ try:  # register Celery tasks when celery is importable
         process_item(item_id, user_id)
 except Exception:  # pragma: no cover
     pass
+

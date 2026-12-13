@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Building2, FilePen, FileStack, History, LayoutDashboard, Layers, Settings, UserCheck, type LucideIcon } from "lucide-react";
+import { Building2, FilePen, FileStack, FileText, History, LayoutDashboard, Layers, Package, Settings, UserCheck, Users, type LucideIcon } from "lucide-react";
 import { api } from "@/lib/api";
 import type { WaitingApproval } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -15,6 +15,14 @@ export interface NavItem {
 }
 
 export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
+  {
+    label: "Invoicing",
+    items: [
+      { href: "/invoices", label: "Invoices", short: "Invoices", icon: FileText },
+      { href: "/customers", label: "Customers", short: "Customers", icon: Users },
+      { href: "/products", label: "Products & services", short: "Products", icon: Package },
+    ],
+  },
   {
     label: "Library",
     items: [
@@ -161,3 +169,4 @@ export function Brand({ compact }: { compact?: boolean }) {
     </Link>
   );
 }
+

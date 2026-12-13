@@ -1,6 +1,6 @@
 # DocuFlow: PDF & Invoice Management and Bulk Editing
 
-DocuFlow is an internal web application for managing company PDFs and invoices. It keeps each company's documents separate, edits PDFs one at a time or in batches of up to 100, and validates invoice data. It never overwrites an original file.
+DocuFlow is a multi-workspace web application for managing company PDFs, editing documents safely, and creating and tracking business invoices. It keeps customer workspaces separate, edits PDFs one at a time or in batches of up to 100, and never overwrites an original file.
 
 | Layer    | Technology |
 |----------|------------|
@@ -9,11 +9,14 @@ DocuFlow is an internal web application for managing company PDFs and invoices. 
 | Data     | PostgreSQL 16, Redis 7 + Celery for background jobs |
 | Storage  | Local disk by default; S3-compatible storage via configuration |
 
+**SaaS deployment:** see [the Vercel deployment guide](docs/saas-deployment.md) for frontend and API project setup, environment variables, workspace onboarding, and durable storage.
+
 ---
 
 ## Features
 
 - **Dashboard:** statistics (companies, documents, invoices, edited documents, pending jobs), quick actions, recent uploads and recent edits.
+- **Invoice workspace:** manage customer and product catalogs, create and edit invoice drafts, lock issued invoices with number sequences and seller/customer snapshots, generate PDF previews, email invoices, record partial or full bank/cash/other payments, and review payment history. Invoice totals retain currency-specific precision and are summarized separately by currency. Payment-provider checkout and automatic payment reconciliation are planned for a later phase.
 - **Companies:** create, edit and delete companies with name, legal name, KVK number, VAT number, address, postal code, city, country, email, phone, IBAN (checksum-validated), website and logo.
   - Each company has a **year → month folder tree** and its own documents.
   - Companies are strictly separated: rules, moves and batches never mix companies by accident.
