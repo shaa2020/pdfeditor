@@ -164,37 +164,12 @@ Point the tests at another database with `TEST_DATABASE_URL`.
 
 ---
 
-## Deploying to Vercel + Supabase
+## Deploying to Vercel
 
-The repository contains two Vercel projects, both running in `fra1`:
-- `backend/` is deployed as a **container image** from `backend/Dockerfile.vercel`, which includes Tesseract so OCR works. Set the project's Framework Preset to **Container**. With the FastAPI preset it runs as a plain Python function without OCR instead.
-- `frontend/` is Next.js.
+Deploy the complete app from this GitHub repository by connecting the repository to **two Vercel projects**: set the first project's Root Directory to `frontend` (Next.js), and the second project's Root Directory to `backend` (FastAPI). Configure PostgreSQL, Supabase Storage, and the API's production secrets on the backend project. Set `API_URL` on the frontend to the backend project's deployment URL. Use the same repository and branch for Preview and Production in both projects.
 
-1. **Database and storage.** Install the **Supabase** integration from the Vercel Marketplace on the backend project. It provides `POSTGRES_URL`, `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_SECRET_KEY`.
-   - `POSTGRES_URL` is normalised automatically. The transaction pooler on port 6543 is supported.
-   - Files go to a **private** Supabase Storage bucket (`documents`), created on first upload.
-2. **Backend environment variables** (Production):
+Follow [the step-by-step Vercel deployment guide](docs/saas-deployment.md) for all required settings, Preview URLs, database migrations, durable file storage, and the Vercel OCR limitation. The repository has `backend/Dockerfile` for Docker/container hosts; it does not contain a `Dockerfile.vercel`.
 
-   | Variable | Value |
-   |----------|-------|
-   | `ENVIRONMENT` | `production` |
-   | `SECRET_KEY` | a random string (Secret) |
-   | `TASK_BACKEND` | `steps` |
-   | `AUTO_MIGRATE` | `true` |
-   | `STORAGE_BACKEND` | `supabase` |
-   | `MAX_UPLOAD_MB` | `4` |
-   | `COOKIE_SECURE` | `true` |
-   | `CORS_ORIGINS` | `["https://<frontend domain>"]` |
-
-3. **Frontend environment variable:** set `API_URL=https://<backend domain>`, then deploy (it is read at build time).
-
-Differences from the Docker setup on Vercel:
-- **Uploads:** with `STORAGE_BACKEND=supabase` the browser uploads each PDF straight to the private storage bucket through a one-time signed URL (up to `MAX_DIRECT_UPLOAD_MB`, default 50), so the 4.5 MB request-body limit does not apply; the API then reads and ingests the staged file. `MAX_UPLOAD_MB=4` only applies to the fallback multipart upload.
-- **Background jobs:** OCR and bulk jobs run in short steps driven by the open browser tab (`TASK_BACKEND=steps`): each request OCRs a page or processes a few documents and saves progress, so no request runs long enough to be dropped by the proxy or a mobile browser. Keep the page open while OCR or a bulk job runs; if it is closed, the work resumes where it stopped when the page is opened again.
-- **OCR:** available with the container preset. It runs page by page in those short steps, with progress shown in the editor.
-- **Login rate limiting:** applies per function instance.
-
-For Celery workers and uploads larger than 4 MB, run the backend from its Dockerfile on a container host instead, keep Supabase for the database and storage, and point the frontend's `API_URL` at it.
 
 ---
 
