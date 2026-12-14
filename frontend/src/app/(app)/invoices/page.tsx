@@ -10,14 +10,16 @@ import { Input, NativeSelect } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/misc";
 import { useFetch } from "@/hooks/use-fetch";
 import type { Company } from "@/lib/types";
+import { useCatalog } from "@/lib/invoicing";
 
-type InvoiceStatus = "draft" | "issued" | "sent" | "partially_paid" | "paid" | "overdue" | "void";
+type InvoiceStatus = "draft" | "issued" | "sent" | "partially_paid" | "paid" | "overdue" | "void" | "credited" | "converted";
 type InvoiceRow = {
   id: string; company_id: string; invoice_number: string | null; status: InvoiceStatus; invoice_date: string;
   due_date: string; currency: string; total: string; paid_total: string; balance_due: string;
-  customer: { name: string; legal_name?: string | null };
+  customer: { name: string; legal_name?: string | null }; document_kind: string; type: { key: string; en: string };
+  reference?: string | null;
 };
-type Summary = Record<"draft" | "outstanding" | "overdue" | "paid", Record<string, string>>;
+type Summary = Record<"draft" | "outstanding" | "overdue" | "paid" | "credit_notes" | "revenue" | "vat", Record<string, string>>;
 
 const tabs: { value: string; label: string }[] = [
   { value: "all", label: "All invoices" }, { value: "draft", label: "Drafts" },
@@ -44,6 +46,7 @@ function statusStyle(status: InvoiceStatus) {
   if (status === "paid") return "border-success/30 bg-success/10 text-success";
   if (status === "overdue") return "border-destructive/25 bg-destructive/8 text-destructive";
   if (status === "draft") return "border-input bg-muted text-muted-foreground";
+  if (status === "credited" || status === "converted") return "border-input bg-muted text-muted-foreground";
   if (status === "void") return "border-input bg-muted text-muted-foreground line-through";
   if (status === "partially_paid") return "border-warning/30 bg-warning/10 text-amber-700 dark:text-amber-300";
   return "border-primary/20 bg-primary/5 text-primary";
@@ -53,12 +56,15 @@ function InvoicesContent() {
   const [companyId, setCompanyId] = useState("");
   const [tab, setTab] = useState("all");
   const [query, setQuery] = useState("");
+  const [typeKey, setTypeKey] = useState("");
+  const { catalog } = useCatalog();
   const { data: companies } = useFetch<Company[]>("/companies");
   const companyQuery = companyId ? `?company_id=${encodeURIComponent(companyId)}` : "";
-  const { data: invoices, error, loading, reload } = useFetch<InvoiceRow[]>(`/invoices${companyQuery}`);
+  const listQuery = [companyId && `company_id=${encodeURIComponent(companyId)}`, typeKey && `invoice_type=${encodeURIComponent(typeKey)}`].filter(Boolean).join("&");
+  const { data: invoices, error, loading, reload } = useFetch<InvoiceRow[]>(`/invoices${listQuery ? `?${listQuery}` : ""}`);
   const { data: summary } = useFetch<Summary>(`/invoices/summary${companyQuery}`);
   const visible = useMemo(() => (invoices ?? []).filter((invoice) => {
-    const matchesText = !query || `${invoice.invoice_number ?? "draft"} ${invoice.customer.name}`.toLowerCase().includes(query.toLowerCase());
+    const matchesText = !query || `${invoice.invoice_number ?? "draft"} ${invoice.customer.name} ${invoice.customer.legal_name ?? ""} ${invoice.reference ?? ""}`.toLowerCase().includes(query.toLowerCase());
     const matchesTab = tab === "all" || (tab === "outstanding" ? ["issued", "sent", "partially_paid"].includes(invoice.status) : invoice.status === tab);
     return matchesText && matchesTab;
   }), [invoices, query, tab]);
@@ -67,12 +73,14 @@ function InvoicesContent() {
     <div className="mx-auto max-w-7xl">
       <PageHeader title="Invoices" description="Create, issue, and track invoices for your businesses."
         actions={<Button asChild><Link href="/invoices/new"><Plus /> New invoice</Link></Button>} />
-      <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {[
           { label: "Drafts", value: summary?.draft, hint: "Ready to review", icon: FileText, tone: "text-muted-foreground" },
           { label: "Outstanding", value: summary?.outstanding, hint: "Awaiting payment", icon: ArrowDownLeft, tone: "text-primary" },
           { label: "Overdue", value: summary?.overdue, hint: "Past due date", icon: ArrowUpRight, tone: "text-destructive" },
           { label: "Paid", value: summary?.paid, hint: "Received in full", icon: FileText, tone: "text-success" },
+          { label: "Revenue excl. VAT", value: summary?.revenue, hint: "Issued invoices minus credit notes; pro formas excluded", icon: ArrowDownLeft, tone: "text-primary" },
+          { label: "VAT charged", value: summary?.vat, hint: "For your VAT return, per currency", icon: FileText, tone: "text-muted-foreground" },
         ].map((item) => <Card key={item.label}><CardContent className="flex items-start justify-between p-4 sm:p-5">
           <div><p className="text-sm text-muted-foreground">{item.label}</p><p className="mt-1 text-xl font-semibold tracking-tight">{summaryAmounts(item.value)}</p><p className="mt-1 text-xs text-muted-foreground">{item.hint}</p></div>
           <item.icon className={`mt-1 h-5 w-5 ${item.tone}`} />
@@ -81,7 +89,11 @@ function InvoicesContent() {
       <div className="mb-4 flex flex-col gap-3 sm:flex-row">
         <div className="relative min-w-0 flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input className="pl-9" placeholder="Search invoice or customer" value={query} onChange={(e) => setQuery(e.target.value)} /></div>
-        <NativeSelect className="sm:w-56" value={companyId} onChange={(e) => setCompanyId(e.target.value)}>
+        <NativeSelect className="sm:w-56" aria-label="Invoice type" value={typeKey} onChange={(e) => setTypeKey(e.target.value)}>
+          <option value="">All types</option>
+          {catalog?.groups.map((g) => <optgroup key={g.key} label={g.en}>{catalog.types.filter((t) => t.group === g.key && t.available).map((t) => <option key={t.key} value={t.key}>{t.en}</option>)}</optgroup>)}
+        </NativeSelect>
+        <NativeSelect className="sm:w-56" aria-label="Business" value={companyId} onChange={(e) => setCompanyId(e.target.value)}>
           <option value="">All businesses</option>{(companies ?? []).map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
         </NativeSelect>
       </div>
@@ -102,7 +114,7 @@ function InvoicesContent() {
         </div>
         <div className="divide-y">
           {visible.map((invoice) => <Link key={invoice.id} href={`/invoices/${invoice.id}`} className="grid gap-2 px-4 py-3.5 transition-colors hover:bg-muted/40 md:grid-cols-[1.05fr_1.5fr_1fr_1fr_1.1fr_0.85fr] md:items-center md:gap-3">
-            <div className="flex items-center justify-between gap-2 md:block"><span className="font-medium">{invoice.invoice_number ?? "Draft"}</span><span className={`rounded-md border px-2 py-0.5 text-xs md:hidden ${statusStyle(invoice.status)}`}>{invoice.status.replaceAll("_", " ")}</span></div>
+            <div className="flex items-center justify-between gap-2 md:block"><span><span className="font-medium">{invoice.invoice_number ?? "Draft"}</span>{invoice.type.key !== "sales" && <span className="block text-xs text-muted-foreground">{invoice.type.en}</span>}</span><span className={`rounded-md border px-2 py-0.5 text-xs md:hidden ${statusStyle(invoice.status)}`}>{invoice.status.replaceAll("_", " ")}</span></div>
             <div className="truncate text-sm text-muted-foreground md:text-foreground">{invoice.customer.legal_name || invoice.customer.name}</div>
             <div className="text-xs text-muted-foreground md:text-sm">Issued {dateLabel(invoice.invoice_date)}</div>
             <div className="text-xs text-muted-foreground md:text-sm">Due {dateLabel(invoice.due_date)}</div>

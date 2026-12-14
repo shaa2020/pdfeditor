@@ -2,23 +2,30 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { useParams } from "next/navigation";
-import { ArrowLeft, Ban, Check, Download, Mail, Pencil, Plus } from "lucide-react";
+import { useParams, useRouter } from "next/navigation";
+import { ArrowLeft, Ban, Check, Copy, Download, FileMinus, FileOutput, Mail, Pencil, Plus } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
-import { ErrorBox, PageHeader } from "@/components/common";
+import { ErrorBox, Notice, PageHeader } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/misc";
 import { useFetch } from "@/hooks/use-fetch";
-import { api, download } from "@/lib/api";
+import { api, ApiError, download } from "@/lib/api";
+import { KIND_LABEL, PAYMENT_LABEL, type ComplianceResult } from "@/lib/invoicing";
 
 type Payment = { id: string; amount: string; paid_at: string; method: string; reference?: string | null; note?: string | null };
 type Invoice = {
   id: string; company_id: string; customer_id: string; invoice_number: string | null; status: string;
   invoice_date: string; due_date: string; currency: string; subtotal: string; tax_total: string; total: string;
   paid_total: string; balance_due: string; notes?: string | null; terms?: string | null;
+  document_kind: "invoice" | "credit_note" | "debit_note" | "proforma"; invoice_type: string;
+  type: { key: string; nl: string; en: string }; title: { nl: string; en: string };
+  vat_treatment: string; discount_total: string; credited_total: string; tax_total_eur: string | null;
+  vat_breakdown: { code: string; rate: string; base: string; vat: string }[]; wording: { nl: string[]; en: string[] }; language: "nl" | "en";
+  related_invoice: { id: string; invoice_number: string | null; invoice_date: string } | null;
+  supply_date: string | null; period_start: string | null; period_end: string | null; reference: string | null; payment_method: string | null;
   seller: Record<string, string | null>; customer: Record<string, string | null>;
   lines: { id: string; description: string; quantity: string; unit: string; unit_price: string; tax_rate: string; line_subtotal: string; line_tax: string; line_total: string }[];
   payments: Payment[]; issued_at?: string | null; sent_at?: string | null; updated_at?: string | null;
@@ -36,13 +43,14 @@ function badgeVariant(status: string): "success" | "warning" | "destructive" | "
   if (status === "paid") return "success";
   if (status === "partially_paid") return "warning";
   if (status === "overdue") return "destructive";
-  if (status === "draft" || status === "void") return "muted";
+  if (status === "draft" || status === "void" || status === "credited" || status === "converted") return "muted";
   return "default";
 }
 
 function InvoiceDetailContent() {
   const { can } = useAuth();
   const params = useParams<{ invoiceId: string }>();
+  const router = useRouter();
   const invoiceId = params.invoiceId;
   const { data: invoice, error, loading, reload } = useFetch<Invoice>(invoiceId ? `/invoices/${invoiceId}` : null);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
@@ -53,6 +61,15 @@ function InvoiceDetailContent() {
   const [paymentMethod, setPaymentMethod] = useState("bank_transfer");
   const [paymentReference, setPaymentReference] = useState("");
   const [paymentNote, setPaymentNote] = useState("");
+  const [checks, setChecks] = useState<ComplianceResult | null>(null);
+
+  // The checks an invoice must pass before it can be issued (re-run whenever the draft changes).
+  useEffect(() => {
+    let active = true;
+    if (invoiceId && invoice?.status === "draft") api.get<ComplianceResult>(`/invoices/${invoiceId}/compliance`)
+      .then((r) => active && setChecks(r)).catch(() => active && setChecks(null));
+    return () => { active = false; };
+  }, [invoiceId, invoice?.status, invoice?.updated_at]);
 
   useEffect(() => {
     let active = true;
@@ -79,7 +96,10 @@ function InvoiceDetailContent() {
   async function runAction(action: () => Promise<unknown>) {
     setActionError(null); setBusy(true);
     try { await action(); await reload(); }
-    catch (e) { setActionError(e instanceof Error ? e.message : "Action failed."); }
+    catch (e) {
+      if (e instanceof ApiError && e.detail && Array.isArray(e.detail.errors)) setChecks(e.detail as unknown as ComplianceResult);
+      setActionError(e instanceof Error ? e.message : "Action failed.");
+    }
     finally { setBusy(false); }
   }
 
@@ -99,45 +119,79 @@ function InvoiceDetailContent() {
     finally { setBusy(false); }
   }
 
+  async function createFrom(path: string, body?: unknown) {
+    setActionError(null); setBusy(true);
+    try {
+      const created = await api.post<{ id: string }>(path, body);
+      router.push(`/invoices/${created.id}`);
+    } catch (e) { setActionError(e instanceof Error ? e.message : "Action failed."); setBusy(false); }
+  }
+
   if (loading && !invoice) return <div className="mx-auto max-w-7xl space-y-3"><Skeleton className="h-16" /><Skeleton className="h-96" /></div>;
   if (error || !invoice) return <div className="mx-auto max-w-7xl"><ErrorBox message={error || "Invoice not found."} onRetry={() => reload()} /></div>;
   const status = invoice.status.replaceAll("_", " ");
-  const canPay = !["draft", "paid", "void"].includes(invoice.status);
+  const payable = invoice.document_kind === "invoice" || invoice.document_kind === "debit_note";
+  const canPay = payable && !["draft", "paid", "void", "credited"].includes(invoice.status);
+  const issued = !["draft", "void"].includes(invoice.status);
+  const canCredit = payable && issued && Number(invoice.credited_total) < Number(invoice.total);
+  const title = invoice.title.en;
+  const vatName = (code: string, rate: string) => code === "exempt" ? "VAT exempt" : `VAT ${Number(rate)}%`;
+  const blocking = checks?.errors.length ?? 0;
 
   return (
     <div className="mx-auto max-w-7xl">
-      <PageHeader title={invoice.invoice_number || "Draft invoice"} description={invoice.customer.legal_name || invoice.customer.name || "Invoice details"}
+      <PageHeader title={invoice.invoice_number ? `${title} ${invoice.invoice_number}` : `${title} (draft)`} description={invoice.customer.legal_name || invoice.customer.name || "Invoice details"}
         actions={<><Button variant="outline" asChild><Link href="/invoices"><ArrowLeft /> Invoices</Link></Button>
           {invoice.status === "draft" && <Button variant="outline" asChild><Link href={`/invoices/${invoice.id}/edit`}><Pencil /> Edit draft</Link></Button>}
+          {invoice.document_kind === "proforma" && invoice.status === "issued" && <Button variant="outline" onClick={() => createFrom(`/invoices/${invoice.id}/duplicate`, { invoice_type: "sales" })} loading={busy}><FileOutput /> Convert to invoice</Button>}
+          {canCredit && <Button variant="outline" onClick={() => createFrom(`/invoices/${invoice.id}/credit-note`)} loading={busy}><FileMinus /> Create credit note</Button>}
+          {invoice.document_kind !== "credit_note" && <Button variant="outline" onClick={() => createFrom(`/invoices/${invoice.id}/duplicate`, {})} loading={busy}><Copy /> Duplicate</Button>}
           {["issued", "sent", "partially_paid"].includes(invoice.status) && <Button variant="outline" onClick={() => runAction(() => api.post(`/invoices/${invoice.id}/send`))} loading={busy}><Mail /> {invoice.sent_at ? "Resend invoice" : "Send invoice"}</Button>}
           <Button onClick={downloadPdf} loading={busy}><Download /> Download PDF</Button></>} />
       {actionError && <div className="mb-4"><ErrorBox message={actionError} /></div>}
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)]">
         <div className="space-y-5">
-          <Card><CardContent className="grid gap-5 p-4 sm:grid-cols-3 sm:p-5">
-            <div><p className="text-xs uppercase tracking-wide text-muted-foreground">Status</p><div className="mt-1"><Badge variant={badgeVariant(invoice.status)} className="capitalize">{status}</Badge></div></div>
-            <div><p className="text-xs uppercase tracking-wide text-muted-foreground">Invoice date</p><p className="mt-1 font-medium">{dateText(invoice.invoice_date)}</p></div>
-            <div><p className="text-xs uppercase tracking-wide text-muted-foreground">Due date</p><p className="mt-1 font-medium">{dateText(invoice.due_date)}</p></div>
+          <Card><CardContent className="grid gap-5 p-4 sm:grid-cols-4 sm:p-5">
+            <div><p className="text-xs text-muted-foreground">Status</p><div className="mt-1"><Badge variant={badgeVariant(invoice.status)} className="capitalize">{status}</Badge></div></div>
+            <div><p className="text-xs text-muted-foreground">Type</p><p className="mt-1 font-medium">{invoice.type.en}</p><p className="text-xs text-muted-foreground">{invoice.type.nl}</p></div>
+            <div><p className="text-xs text-muted-foreground">Invoice date</p><p className="mt-1 font-medium">{dateText(invoice.invoice_date)}</p></div>
+            <div><p className="text-xs text-muted-foreground">{payable ? "Due date" : "Kind"}</p><p className="mt-1 font-medium">{payable ? dateText(invoice.due_date) : KIND_LABEL[invoice.document_kind]}</p></div>
+            {invoice.related_invoice && <p className="text-sm sm:col-span-4">{invoice.document_kind === "credit_note" ? "Corrects" : "Relates to"} invoice <Link className="font-medium text-primary hover:underline" href={`/invoices/${invoice.related_invoice.id}`}>{invoice.related_invoice.invoice_number}</Link> of {dateText(invoice.related_invoice.invoice_date)}.</p>}
+            {invoice.document_kind === "proforma" && <p className="text-sm text-muted-foreground sm:col-span-4">A pro forma is not an invoice: the customer can&apos;t reclaim VAT on it and it is not booked as revenue. Convert it into an invoice once the deal is final.</p>}
           </CardContent></Card>
+          {invoice.status === "draft" && checks && <Card><CardHeader><CardTitle>Checks before issuing</CardTitle></CardHeader><CardContent className="space-y-2">
+            {checks.errors.map((f) => <Notice key={f.code + f.message} variant="error">{f.message}</Notice>)}
+            {checks.warnings.map((f) => <Notice key={f.code + f.message} variant="warning">{f.message}</Notice>)}
+            {checks.ok && !checks.warnings.length && <Notice variant="success">Everything Dutch law requires on this document is present.</Notice>}
+            {checks.ok && checks.warnings.length > 0 && <p className="text-xs text-muted-foreground">Warnings don&apos;t block issuing, but check them first.</p>}
+            {blocking > 0 && <p className="text-xs text-muted-foreground">Fix the {blocking === 1 ? "item" : `${blocking} items`} in red to issue. Business details are under Companies; the rest is in Edit draft.</p>}
+          </CardContent></Card>}
           <Card><CardHeader><CardTitle>Invoice PDF</CardTitle></CardHeader><CardContent>
             {pdfUrl ? <iframe title="Invoice PDF preview" src={pdfUrl} className="h-[720px] w-full rounded-lg border bg-white" /> : <div className="flex h-56 items-center justify-center rounded-lg border bg-muted/30 text-sm text-muted-foreground">{pdfError || "Preparing preview…"}</div>}
           </CardContent></Card>
         </div>
         <aside className="space-y-5">
           <Card><CardHeader><CardTitle>Amounts</CardTitle></CardHeader><CardContent className="space-y-2.5 text-sm">
-            <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{money(invoice.subtotal, invoice.currency)}</span></div>
-            <div className="flex justify-between"><span className="text-muted-foreground">Tax</span><span>{money(invoice.tax_total, invoice.currency)}</span></div>
+            {Number(invoice.discount_total) !== 0 && <div className="flex justify-between"><span className="text-muted-foreground">Discount included</span><span>{money(String(-Number(invoice.discount_total)), invoice.currency)}</span></div>}
+            <div className="flex justify-between"><span className="text-muted-foreground">Subtotal excl. VAT</span><span>{money(invoice.subtotal, invoice.currency)}</span></div>
+            {invoice.vat_breakdown.filter((b) => b.code === "21" || b.code === "9" || b.code === "0" || b.code === "custom").map((b) => <div key={b.code + b.rate} className="flex justify-between"><span className="text-muted-foreground">{vatName(b.code, b.rate)} on {money(b.base, invoice.currency)}</span><span>{money(b.vat, invoice.currency)}</span></div>)}
+            {invoice.vat_breakdown.length === 0 || !invoice.vat_breakdown.some((b) => ["21", "9", "0", "custom"].includes(b.code)) ? <div className="flex justify-between"><span className="text-muted-foreground">VAT</span><span>{money(invoice.tax_total, invoice.currency)}</span></div> : null}
+            {invoice.tax_total_eur && <div className="flex justify-between"><span className="text-muted-foreground">VAT in euro</span><span>{money(invoice.tax_total_eur, "EUR")}</span></div>}
             <div className="flex justify-between border-t pt-2.5 font-semibold"><span>Total</span><span>{money(invoice.total, invoice.currency)}</span></div>
-            <div className="flex justify-between"><span className="text-muted-foreground">Paid</span><span>{money(invoice.paid_total, invoice.currency)}</span></div>
-            <div className="flex justify-between border-t pt-2.5 text-base font-semibold"><span>Balance due</span><span>{money(invoice.balance_due, invoice.currency)}</span></div>
-            {invoice.status === "draft" && <Button className="mt-3 w-full" onClick={() => runAction(() => api.post(`/invoices/${invoice.id}/issue`))} loading={busy}><Check /> Issue invoice</Button>}
-            {can("admin") && invoice.status !== "draft" && invoice.status !== "paid" && invoice.status !== "void" && <Button className="mt-3 w-full" variant="outline" onClick={() => { if (window.confirm("Void this invoice? The issued record will remain in history.")) void runAction(() => api.post(`/invoices/${invoice.id}/void`)); }} loading={busy}><Ban /> Void invoice</Button>}
+            {invoice.wording[invoice.language]?.length > 0 && <div className="rounded-lg bg-muted/60 p-2.5 text-xs leading-relaxed" title="Printed on the invoice">{invoice.wording[invoice.language].map((w) => <p key={w}>{w}</p>)}</div>}
+            {payable && <>
+              {Number(invoice.credited_total) > 0 && <div className="flex justify-between"><span className="text-muted-foreground">Credited</span><span>{money(String(-Number(invoice.credited_total)), invoice.currency)}</span></div>}
+              <div className="flex justify-between"><span className="text-muted-foreground">Paid</span><span>{money(invoice.paid_total, invoice.currency)}</span></div>
+              <div className="flex justify-between border-t pt-2.5 text-base font-semibold"><span>Balance due</span><span>{money(invoice.balance_due, invoice.currency)}</span></div>
+            </>}
+            {invoice.status === "draft" && <Button className="mt-3 w-full" onClick={() => runAction(() => api.post(`/invoices/${invoice.id}/issue`))} loading={busy} disabled={blocking > 0}><Check /> Issue {title}</Button>}
+            {can("admin") && invoice.status !== "draft" && !["paid", "void", "credited", "converted"].includes(invoice.status) && <Button className="mt-3 w-full" variant="outline" onClick={() => { if (window.confirm("Void this invoice? The issued record will remain in history.")) void runAction(() => api.post(`/invoices/${invoice.id}/void`)); }} loading={busy}><Ban /> Void invoice</Button>}
           </CardContent></Card>
           {canPay && <Card><CardHeader><CardTitle>Record a payment</CardTitle></CardHeader><CardContent>
             <p className="mb-3 text-xs leading-relaxed text-muted-foreground">Record a bank or cash payment. Online checkout and automatic payment matching are planned for a later upgrade.</p>
             <form className="space-y-3" onSubmit={recordPayment}>
               <label className="grid gap-1.5 text-sm font-medium">Amount<Input type="number" min="0.01" max={invoice.balance_due} step="0.01" value={paymentAmount} onChange={(e) => setPaymentAmount(e.target.value)} required /></label>
-              <label className="grid gap-1.5 text-sm font-medium">Method<NativeSelect value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}><option value="bank_transfer">Bank transfer</option><option value="cash">Cash</option><option value="other">Other</option></NativeSelect></label>
+              <label className="grid gap-1.5 text-sm font-medium">Method<NativeSelect value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>{Object.entries(PAYMENT_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</NativeSelect></label>
               <label className="grid gap-1.5 text-sm font-medium">Reference<Input value={paymentReference} onChange={(e) => setPaymentReference(e.target.value)} maxLength={160} placeholder="Optional bank reference" /></label>
               <label className="grid gap-1.5 text-sm font-medium">Note<Textarea value={paymentNote} onChange={(e) => setPaymentNote(e.target.value)} placeholder="Optional internal note" /></label>
               <Button className="w-full" type="submit" loading={busy}><Plus /> Record payment</Button>
@@ -149,7 +203,7 @@ function InvoiceDetailContent() {
           </CardContent></Card>
           {invoice.payments.length > 0 && <Card><CardHeader><CardTitle>Payment history</CardTitle></CardHeader><CardContent className="space-y-3">
             {invoice.payments.map((payment) => <div key={payment.id} className="flex justify-between gap-3 border-b pb-3 last:border-0 last:pb-0">
-              <div><p className="text-sm font-medium">{payment.method.replaceAll("_", " ")}</p><p className="text-xs text-muted-foreground">{new Date(payment.paid_at).toLocaleDateString()}{payment.reference ? ` · ${payment.reference}` : ""}</p></div>
+              <div><p className="text-sm font-medium">{PAYMENT_LABEL[payment.method] ?? payment.method}</p><p className="text-xs text-muted-foreground">{new Date(payment.paid_at).toLocaleDateString()}{payment.reference ? ` · ${payment.reference}` : ""}</p></div>
               <p className="shrink-0 text-sm font-semibold">{money(payment.amount, invoice.currency)}</p>
             </div>)}
           </CardContent></Card>}

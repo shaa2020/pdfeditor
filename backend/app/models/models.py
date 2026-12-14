@@ -116,6 +116,10 @@ class Company(TimestampMixin, TenantScopedMixin, Base):
     phone: Mapped[str | None] = mapped_column(String(50))
     iban: Mapped[str | None] = mapped_column(String(40))
     website: Mapped[str | None] = mapped_column(String(255))
+    legal_form: Mapped[str | None] = mapped_column(String(30))
+    rsin: Mapped[str | None] = mapped_column(String(20))
+    kor_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    invoice_language: Mapped[str] = mapped_column(String(5), default="nl", nullable=False)
     logo_key: Mapped[str | None] = mapped_column(String(512))
     logo_mime: Mapped[str | None] = mapped_column(String(50))
     # line-item column names this company's invoices use, e.g. {"Netto kg": "quantity"}

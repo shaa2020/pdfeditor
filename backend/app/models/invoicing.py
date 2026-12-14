@@ -27,6 +27,8 @@ class InvoiceCustomer(TimestampMixin, TenantScopedMixin, Base):
     postal_code: Mapped[str | None] = mapped_column(String(30))
     city: Mapped[str | None] = mapped_column(String(120))
     country: Mapped[str | None] = mapped_column(String(80))
+    # A business customer (B2B) or a consumer; decides reverse charge, OSS and which details are needed.
+    is_business: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     notes: Mapped[str | None] = mapped_column(Text)
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
@@ -74,6 +76,23 @@ class Invoice(TimestampMixin, TenantScopedMixin, Base):
     tax_total: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
     total: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
     paid_total: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
+    discount_total: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
+    # Dutch invoicing: see app/services/nl_invoicing and docs/dutch-invoicing.md
+    document_kind: Mapped[str] = mapped_column(String(20), default="invoice", nullable=False, index=True)
+    invoice_type: Mapped[str] = mapped_column(String(40), default="sales", nullable=False, index=True)
+    vat_treatment: Mapped[str] = mapped_column(String(40), default="standard", nullable=False)
+    vat_basis: Mapped[str | None] = mapped_column(String(40))  # exemption or zero-rate basis key
+    vat_note: Mapped[str | None] = mapped_column(Text)  # basis in the user's own words
+    vat_breakdown: Mapped[list | None] = mapped_column(JSONType)
+    language: Mapped[str] = mapped_column(String(5), default="nl", nullable=False)
+    supply_date: Mapped[date | None] = mapped_column(Date)
+    period_start: Mapped[date | None] = mapped_column(Date)
+    period_end: Mapped[date | None] = mapped_column(Date)
+    reference: Mapped[str | None] = mapped_column(String(200))
+    payment_method: Mapped[str | None] = mapped_column(String(30))
+    eur_rate: Mapped[Decimal | None] = mapped_column(Numeric(18, 8))  # euro value of one unit of the currency
+    related_invoice_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("invoices.id", ondelete="RESTRICT"), index=True)
     notes: Mapped[str | None] = mapped_column(Text)
     terms: Mapped[str | None] = mapped_column(Text)
     seller_snapshot: Mapped[dict | None] = mapped_column(JSONType)
@@ -105,6 +124,10 @@ class InvoiceLineItem(TenantScopedMixin, Base):
     unit: Mapped[str] = mapped_column(String(40), default="unit", nullable=False)
     unit_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     tax_rate: Mapped[Decimal] = mapped_column(Numeric(7, 4), default=Decimal("0"), nullable=False)
+    vat_code: Mapped[str] = mapped_column(String(40), default="21", nullable=False)
+    discount_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), default=Decimal("0"), nullable=False)
+    line_discount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
+    supply_date: Mapped[date | None] = mapped_column(Date)
     line_subtotal: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     line_tax: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     line_total: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)

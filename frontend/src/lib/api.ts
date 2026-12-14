@@ -2,23 +2,31 @@
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** The response's structured detail, when it is an object (for example compliance findings). */
+  detail?: Record<string, unknown>;
+  constructor(status: number, message: string, detail?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.detail = detail;
   }
 }
 
 async function parseError(res: Response): Promise<ApiError> {
   let message = `Request failed (${res.status})`;
+  let detail: Record<string, unknown> | undefined;
   try {
     const body = await res.json();
     if (typeof body.detail === "string") message = body.detail;
     else if (Array.isArray(body.detail)) message = body.detail.map((d: { msg: string }) => d.msg).join("; ");
+    else if (body.detail && typeof body.detail === "object") {
+      detail = body.detail;
+      if (typeof body.detail.message === "string") message = body.detail.message;
+    }
   } catch {
     /* not json */
   }
   if (res.status === 413) message = "The upload is too large.";
-  return new ApiError(res.status, message);
+  return new ApiError(res.status, message, detail);
 }
 
 export async function request<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {

@@ -93,6 +93,11 @@ class CompanyIn(BaseModel):
     phone: str | None = Field(default=None, max_length=50)
     iban: str | None = Field(default=None, max_length=40)
     website: str | None = Field(default=None, max_length=255)
+    legal_form: Literal["zzp", "eenmanszaak", "vof", "maatschap", "cv", "bv", "nv", "stichting", "vereniging",
+                        "cooperatie", "foreign", "other"] | None = None
+    rsin: str | None = Field(default=None, max_length=20)
+    kor_enabled: bool = False
+    invoice_language: Literal["nl", "en"] = "nl"
 
     @field_validator("*", mode="before")
     @classmethod
@@ -107,6 +112,15 @@ class CompanyIn(BaseModel):
     def check_kvk(cls, v: str | None) -> str | None:
         if v and not re.fullmatch(r"\d{8}", v):
             raise ValueError("KVK number must be 8 digits.")
+        return v
+
+    @field_validator("rsin")
+    @classmethod
+    def check_rsin(cls, v: str | None) -> str | None:
+        if v:
+            v = re.sub(r"\D", "", v)
+            if len(v) != 9:
+                raise ValueError("RSIN must be 9 digits.")
         return v
 
     @field_validator("iban")
@@ -143,6 +157,10 @@ class CompanyOut(ORM):
     phone: str | None
     iban: str | None
     website: str | None
+    legal_form: str | None = None
+    rsin: str | None = None
+    kor_enabled: bool = False
+    invoice_language: str = "nl"
     has_logo: bool = False
     table_columns: dict[str, str] | None = None
     created_at: datetime

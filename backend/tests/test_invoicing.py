@@ -12,7 +12,8 @@ TODAY = date.today()
 
 def _setup(client, name):
     company = _company(client, name, country="Netherlands", address="Canal Road 48", postal_code="1011 AB",
-                       city="Amsterdam", iban="NL91ABNA0417164300", email="billing@seller.example")
+                       city="Amsterdam", iban="NL91ABNA0417164300", email="billing@seller.example",
+                       vat_number="NL123456789B01", kvk_number="12345678")
     customer = client.post("/api/invoice-customers", json={
         "company_id": company["id"], "name": "Łódź Café Müller & Søn", "email": "ap@buyer.example",
         "address": "Hauptstraße 5", "postal_code": "10115", "city": "Berlin", "country": "Germany"})
@@ -102,9 +103,14 @@ def test_invoice_validation(client):
     assert client.post("/api/invoices", json={**base, "due_date": (TODAY - timedelta(days=1)).isoformat()}
                        ).status_code == 422
     assert client.post("/api/invoices", json={**base, "currency": "eur"}).status_code == 422
-    for bad in ({"quantity": "0"}, {"unit_price": "-1"}, {"tax_rate": "101"}, {"description": ""}):
+    for bad in ({"quantity": "0"}, {"tax_rate": "101"}, {"description": ""}, {"discount_percent": "101"},
+                {"vat_code": "19"}):
         line = {**base["lines"][0], **bad}
         assert client.post("/api/invoices", json={**base, "lines": [line]}).status_code == 422, bad
+    negative = client.post("/api/invoices", json={**base, "lines": [{**base["lines"][0], "unit_price": "-1"}]})
+    assert negative.status_code == 201  # a draft may hold it...
+    r = client.post(f"/api/invoices/{negative.json()['id']}/issue")
+    assert r.status_code == 422 and any(e["code"] == "negative_total" for e in r.json()["detail"]["errors"])
     other_company, other_customer, other_product = _setup(client, "Other Seller BV")
     assert client.post("/api/invoices", json={**base, "customer_id": other_customer["id"]}).status_code == 404
     line = {**base["lines"][0], "product_id": other_product["id"]}
@@ -141,7 +147,7 @@ def test_invoice_pdf_shows_everything(client):
     open("/tmp/claude-0/s/069241546965/scratchpad/inv/invoice.pdf", "wb").write(r.content)
     text = _text(r.content)
     for expected in ("PDF Seller BV", "Łódź Café Müller & Søn", "Hauptstraße 5", "Line 24", "travel to the office",
-                     "1,234.50 EUR", "Thank you for your business.", "Pay within 14 days", "NL91ABNA0417164300",
+                     "€ 1.234,50", "Thank you for your business.", "Pay within 14 days", "NL91ABNA0417164300",
                      f"INV-{TODAY.year}-"):
         assert expected in text, expected
     with pymupdf.open(stream=r.content, filetype="pdf") as doc:

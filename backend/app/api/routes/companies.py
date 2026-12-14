@@ -98,10 +98,14 @@ def update_company(company_id: uuid.UUID, body: CompanyIn, request: Request, db:
     dup = db.scalar(select(Company).where(func.lower(Company.name) == body.name.lower(), Company.id != c.id))
     if dup:
         raise HTTPException(409, "A company with this name already exists.")
-    before = {k: getattr(c, k) for k in body.model_dump()}
-    for k, v in body.model_dump().items():
+    data = body.model_dump()
+    for key in ("legal_form", "rsin", "kor_enabled", "invoice_language"):
+        if key not in body.model_fields_set:  # older clients don't send these: keep what is stored
+            data.pop(key)
+    before = {k: getattr(c, k) for k in data}
+    for k, v in data.items():
         setattr(c, k, v)
-    changed = {k: [before[k], v] for k, v in body.model_dump().items() if before[k] != v}
+    changed = {k: [before[k], v] for k, v in data.items() if before[k] != v}
     audit(db, user, "company.updated", "company", c.id, company_id=c.id, summary=f"Updated company {c.name}",
           details={"changed": changed}, request=request)
     db.commit()

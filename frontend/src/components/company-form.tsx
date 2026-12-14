@@ -5,9 +5,13 @@ import { api } from "@/lib/api";
 import type { Company, CompanyInput } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { Input, NativeSelect } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ErrorBox } from "@/components/common";
+import { useCatalog } from "@/lib/invoicing";
+
+// Legal entities have an RSIN (the backend warns when it is missing for these).
+const LEGAL_ENTITIES = new Set(["bv", "nv", "stichting", "vereniging", "cooperatie"]);
 
 const FIELDS: { key: keyof CompanyInput; label: string; placeholder?: string; span?: boolean; type?: string }[] = [
   { key: "name", label: "Company name *", placeholder: "ABC Company B.V.", span: true },
@@ -39,6 +43,7 @@ export function CompanyFormDialog({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [logo, setLogo] = useState<File | null>(null);
+  const { catalog } = useCatalog();
 
   useEffect(() => {
     if (open) {
@@ -53,7 +58,14 @@ export function CompanyFormDialog({
     setBusy(true);
     setError(null);
     try {
-      const payload = Object.fromEntries(FIELDS.map((f) => [f.key, (form[f.key] as string | null | undefined) ?? null]));
+      const payload = {
+        ...Object.fromEntries(FIELDS.map((f) => [f.key, (form[f.key] as string | null | undefined) || null])),
+        name: form.name,
+        legal_form: form.legal_form || null,
+        rsin: form.rsin?.trim() || null,
+        kor_enabled: !!form.kor_enabled,
+        invoice_language: form.invoice_language ?? "nl",
+      };
       let saved = company
         ? await api.put<Company>(`/companies/${company.id}`, payload)
         : await api.post<Company>("/companies", payload);
@@ -97,6 +109,30 @@ export function CompanyFormDialog({
                 />
               </div>
             ))}
+            <div className="space-y-1.5">
+              <Label htmlFor="c-legal_form">Legal form</Label>
+              <NativeSelect id="c-legal_form" value={form.legal_form ?? ""} onChange={(e) => setForm({ ...form, legal_form: e.target.value || null })}>
+                <option value="">Not set</option>
+                {catalog?.legal_forms.map((f) => <option key={f.key} value={f.key}>{f.en}</option>)}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="c-rsin">RSIN{LEGAL_ENTITIES.has(form.legal_form ?? "") ? "" : " (legal entities only)"}</Label>
+              <Input id="c-rsin" inputMode="numeric" placeholder="123456789" maxLength={9} value={form.rsin ?? ""}
+                onChange={(e) => setForm({ ...form, rsin: e.target.value.replace(/\D/g, "") })} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="c-lang">Invoice language</Label>
+              <NativeSelect id="c-lang" value={form.invoice_language ?? "nl"} onChange={(e) => setForm({ ...form, invoice_language: e.target.value as "nl" | "en" })}>
+                <option value="nl">Dutch</option>
+                <option value="en">English</option>
+              </NativeSelect>
+            </div>
+            <label className="flex items-start gap-2.5 rounded-lg border p-3 text-sm sm:col-span-2">
+              <input type="checkbox" className="mt-0.5 h-4 w-4" checked={!!form.kor_enabled} onChange={(e) => setForm({ ...form, kor_enabled: e.target.checked })} />
+              <span><span className="font-medium">Registered for the small business scheme (KOR)</span>
+                <span className="block text-xs text-muted-foreground">Invoices then charge no VAT and carry the KOR exemption wording. Only tick this if the Belastingdienst has confirmed your KOR registration.</span></span>
+            </label>
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="c-logo">Company logo</Label>
               <Input id="c-logo" type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(e) => setLogo(e.target.files?.[0] ?? null)} />

@@ -25,6 +25,11 @@ export interface Company {
   iban: string | null;
   website: string | null;
   has_logo: boolean;
+  legal_form?: string | null;
+  rsin?: string | null;
+  /** Small business scheme (kleineondernemersregeling): no VAT charged. */
+  kor_enabled?: boolean;
+  invoice_language?: "nl" | "en";
   /** line-item column names set by hand: {"Netto kg": "quantity"} */
   table_columns?: Record<string, ColumnRole> | null;
   created_at: string;
