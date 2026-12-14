@@ -147,7 +147,7 @@ def test_invoice_pdf_shows_everything(client):
     open("/tmp/claude-0/s/069241546965/scratchpad/inv/invoice.pdf", "wb").write(r.content)
     text = _text(r.content)
     for expected in ("PDF Seller BV", "Łódź Café Müller & Søn", "Hauptstraße 5", "Line 24", "travel to the office",
-                     "€ 1.234,50", "Thank you for your business.", "Pay within 14 days", "NL91ABNA0417164300",
+                     "€ 1.234,50", "Thank you for your business.", "Pay within 14 days", "NL91 ABNA 0417 1643 00",
                      f"INV-{TODAY.year}-"):
         assert expected in text, expected
     with pymupdf.open(stream=r.content, filetype="pdf") as doc:

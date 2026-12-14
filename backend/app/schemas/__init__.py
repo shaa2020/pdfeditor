@@ -92,6 +92,8 @@ class CompanyIn(BaseModel):
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
     iban: str | None = Field(default=None, max_length=40)
+    bic: str | None = Field(default=None, max_length=11)
+    payment_qr: bool = True
     website: str | None = Field(default=None, max_length=255)
     legal_form: Literal["zzp", "eenmanszaak", "vof", "maatschap", "cv", "bv", "nv", "stichting", "vereniging",
                         "cooperatie", "foreign", "other"] | None = None
@@ -135,6 +137,16 @@ class CompanyIn(BaseModel):
             raise ValueError("IBAN is not valid.")
         return v
 
+    @field_validator("bic")
+    @classmethod
+    def check_bic(cls, v: str | None) -> str | None:
+        if not v:
+            return v
+        v = v.replace(" ", "").upper()
+        if not re.fullmatch(r"[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?", v):
+            raise ValueError("BIC must be 8 or 11 characters, for example ABNANL2A.")
+        return v
+
     @field_validator("website")
     @classmethod
     def check_website(cls, v: str | None) -> str | None:
@@ -156,6 +168,8 @@ class CompanyOut(ORM):
     email: str | None
     phone: str | None
     iban: str | None
+    bic: str | None = None
+    payment_qr: bool = True
     website: str | None
     legal_form: str | None = None
     rsin: str | None = None

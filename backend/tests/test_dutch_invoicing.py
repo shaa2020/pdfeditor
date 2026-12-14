@@ -85,7 +85,7 @@ def test_multiple_rates_discounts_and_vat_per_rate(client):
     text = _pdf_text(client, issued)
     for expected in ("FACTUUR", "Btw 21% over € 257,85", "€ 54,15", "Btw 9% over € 9,90", "Totaal incl. btw",
                      "€ 362,79", "KVK: 12345678", "Btw-id: NL123456789B01", "RSIN: 123456789", "10%", "vrij",
-                     "Gelieve € 362,79"):
+                     "Te betalen", "Betaalgegevens"):
         assert expected in text, expected
 
 

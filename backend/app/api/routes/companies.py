@@ -99,7 +99,7 @@ def update_company(company_id: uuid.UUID, body: CompanyIn, request: Request, db:
     if dup:
         raise HTTPException(409, "A company with this name already exists.")
     data = body.model_dump()
-    for key in ("legal_form", "rsin", "kor_enabled", "invoice_language"):
+    for key in ("legal_form", "rsin", "kor_enabled", "invoice_language", "bic", "payment_qr"):
         if key not in body.model_fields_set:  # older clients don't send these: keep what is stored
             data.pop(key)
     before = {k: getattr(c, k) for k in data}

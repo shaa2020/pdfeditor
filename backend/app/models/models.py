@@ -115,6 +115,9 @@ class Company(TimestampMixin, TenantScopedMixin, Base):
     email: Mapped[str | None] = mapped_column(String(255))
     phone: Mapped[str | None] = mapped_column(String(50))
     iban: Mapped[str | None] = mapped_column(String(40))
+    bic: Mapped[str | None] = mapped_column(String(11))
+    # Print a SEPA payment QR code (IBAN, amount, invoice number) on invoices.
+    payment_qr: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     website: Mapped[str | None] = mapped_column(String(255))
     legal_form: Mapped[str | None] = mapped_column(String(30))
     rsin: Mapped[str | None] = mapped_column(String(20))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -18,13 +19,16 @@ from app.schemas_invoicing import (
     ProductCreate, ProductUpdate,
 )
 from app.services.audit import audit
+from app.services.storage import get_storage
 from app.services.invoice_email import send_invoice_email
 from app.services.invoice_pdf import render_invoice_pdf
 from app.services.money import round_currency
+from app.services.payment_qr import epc_payload
 from app.services.nl_invoicing import compliance
 from app.services.nl_invoicing import types as nl_types
 from app.services.nl_invoicing.vat import LineIn, calculate
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["invoicing"])
 
 
@@ -140,7 +144,8 @@ def _seller_snapshot(company: Company) -> dict:
             "postal_city": " ".join(x for x in (company.postal_code, company.city) if x),
             "country": company.country, "email": company.email, "phone": company.phone,
             "vat_number": company.vat_number, "kvk_number": company.kvk_number, "rsin": company.rsin,
-            "legal_form": company.legal_form, "website": company.website, "iban": company.iban}
+            "legal_form": company.legal_form, "website": company.website, "iban": company.iban,
+            "bic": company.bic, "payment_qr": company.payment_qr}
 
 
 def _customer_snapshot(customer: InvoiceCustomer) -> dict:
@@ -226,6 +231,42 @@ def _wording(invoice: Invoice) -> dict:
     return {"nl": lines_nl, "en": lines_en}
 
 
+def _render_pdf(db: Session, invoice: Invoice) -> bytes:
+    """The invoice PDF, with the business's logo when it has one."""
+    data = _invoice_dict(db, invoice)
+    company = _company(db, invoice.company_id)
+    if company.logo_key:
+        try:
+            data["logo"] = get_storage().read(company.logo_key)
+        except Exception:  # noqa: BLE001 - a missing logo file must not stop the invoice
+            logger.warning("Logo of company %s could not be read", company.id)
+    return render_invoice_pdf(data)
+
+
+def _payment_qr(invoice: Invoice, company: Company, seller: dict, credited: Decimal) -> dict:
+    """Whether the PDF carries a SEPA payment QR code, and its contents.
+
+    Only for euro invoices and debit notes still to be paid by bank transfer, when the business has an IBAN
+    and hasn't switched the code off. A draft gets a placeholder: the code needs the invoice number.
+    """
+    none = {"payload": None, "pending": False}
+    enabled = seller.get("payment_qr", company.payment_qr)
+    iban = seller.get("iban")
+    if (not enabled or not iban or invoice.currency != "EUR" or invoice.document_kind not in ("invoice", "debit_note")
+            or nl_types.get_type(invoice.invoice_type).paid_on_issue or invoice.payment_method in ("cash", "card")):
+        return none
+    if invoice.status == "draft":
+        return {"payload": None, "pending": Decimal(invoice.total) > 0}
+    if invoice.status in ("void", "paid", "credited", "converted"):
+        return none
+    amount = _balance(invoice, credited)
+    # An older snapshot has no BIC: use the business's, as long as the IBAN is still the same.
+    bic = seller.get("bic") if "bic" in seller else (company.bic if company.iban == iban else None)
+    payload = epc_payload(name=seller.get("legal_name") or seller.get("name") or "", iban=iban, bic=bic,
+                          amount=amount, reference=invoice.invoice_number or "")
+    return {"payload": payload, "pending": False}
+
+
 def _invoice_dict(db: Session, invoice: Invoice, related: Invoice | None = None) -> dict:
     customer = invoice.customer
     company = _company(db, invoice.company_id)
@@ -262,6 +303,7 @@ def _invoice_dict(db: Session, invoice: Invoice, related: Invoice | None = None)
         "vat_breakdown": [{"code": b["code"], "rate": b["rate"], "base": _m(b["base"], cur),
                            "vat": _m(b["vat"], cur)} for b in breakdown],
         "wording": _wording(invoice),
+        "payment_qr": _payment_qr(invoice, company, seller, credited),
         "notes": invoice.notes, "terms": invoice.terms, "seller": seller, "customer": customer_data,
         "lines": [_line_dict(row, cur) for row in invoice.lines],
         "payments": [{"id": str(p.id), "amount": _m(p.amount, cur), "paid_at": p.paid_at, "method": p.method,
@@ -716,7 +758,7 @@ def send_invoice(invoice_id: uuid.UUID, request: Request, db: Session = Depends(
     recipient = (invoice.customer_snapshot or {}).get("email") or customer.email
     if not recipient:
         raise HTTPException(422, "Add an email address to the customer before sending this invoice.")
-    pdf = render_invoice_pdf(_invoice_dict(db, invoice))
+    pdf = _render_pdf(db, invoice)
     try:
         email_id = send_invoice_email(recipient=recipient, invoice_number=invoice.invoice_number or "invoice",
                                       amount=invoice.total, currency=invoice.currency,
@@ -753,7 +795,7 @@ def void_invoice(invoice_id: uuid.UUID, request: Request, db: Session = Depends(
 @router.get("/api/invoices/{invoice_id}/pdf")
 def invoice_pdf(invoice_id: uuid.UUID, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     invoice = _load(db, invoice_id)
-    data = render_invoice_pdf(_invoice_dict(db, invoice))
+    data = _render_pdf(db, invoice)
     filename = f"{invoice.invoice_number or 'draft-invoice'}.pdf"
     return Response(data, media_type="application/pdf", headers={
         "Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "private, no-store"})

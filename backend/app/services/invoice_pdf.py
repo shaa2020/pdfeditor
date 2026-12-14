@@ -13,11 +13,14 @@ from typing import Any
 
 import pymupdf
 
+from app.services.payment_qr import qr_matrix
+
 from app.services.money import currency_decimal_places
 
 PAGE_W, PAGE_H = 595, 842
 LEFT, RIGHT = 44, 551
-BOTTOM = 790
+BOTTOM = 772
+FOOTER_Y = 796
 
 INK = (0.1, 0.16, 0.24)
 BODY = (0.15, 0.19, 0.25)
@@ -104,18 +107,15 @@ def _quantity(value: Any) -> str:
 class _Pages:
     """Adds continuation pages when the next block would run past the bottom margin."""
 
-    def __init__(self, doc: pymupdf.Document, number: str):
-        self.doc, self.number, self.count = doc, number, 1
+    def __init__(self, doc: pymupdf.Document, heading: str):
+        self.doc, self.heading = doc, heading
         self.page = doc.new_page(width=PAGE_W, height=PAGE_H)
 
     def room(self, y: float, needed: float, table_header=None) -> float:
         if y + needed <= BOTTOM:
             return y
-        self.count += 1
         self.page = self.doc.new_page(width=PAGE_W, height=PAGE_H)
-        _write(self.page, LEFT, 38, f"Invoice {self.number}", 9, MUTED)
-        _write(self.page, RIGHT, 38, f"Page {self.count}", 9, MUTED, right=True)
-        self.page.draw_line((LEFT, 50), (RIGHT, 50), color=(0.83, 0.86, 0.9), width=0.7)
+        _write(self.page, LEFT, 44, self.heading, 9, MUTED, bold=True)
         y = 70
         if table_header:
             y = table_header(self.page, y)
@@ -123,7 +123,7 @@ class _Pages:
 
 
 LABELS = {
-    "nl": {"bill_to": "Factuur aan", "invoice_date": "Factuurdatum", "due_date": "Vervaldatum",
+    "nl": {"bill_to": "Factuur aan", "from": "Van", "pay_heading": "Betaalgegevens", "page_of": "Pagina {i} van {n}", "invoice_date": "Factuurdatum", "due_date": "Vervaldatum",
            "supply_date": "Leverdatum", "period": "Periode", "reference": "Referentie", "number": "Nummer",
            "desc": "Omschrijving", "qty": "Aantal", "price": "Prijs", "disc": "Korting", "vat": "Btw",
            "amount": "Bedrag", "subtotal": "Subtotaal excl. btw", "discount": "Waarvan korting",
@@ -132,11 +132,13 @@ LABELS = {
            "notes": "Opmerkingen", "terms": "Betalingsvoorwaarden", "vat_id": "Btw-id", "kvk": "KVK", "rsin": "RSIN",
            "iban": "IBAN", "customer_vat": "Btw-id afnemer", "corrects": "Correctie op factuur {n} van {d}",
            "deducts": "Aanvulling op factuur {n} van {d}",
-           "pay": "Gelieve {amount} vóór {due} over te maken op {iban} t.n.v. {name}, onder vermelding van {number}.",
            "paid_note": "Betaald op {date} ({method}).", "page": "Pagina", "draft": "CONCEPT",
+           "qr_scan": "Scan om te betalen|met uw bankapp",
+           "pay_rows": ("Te betalen", "Uiterlijk", "IBAN", "BIC", "Ten name van", "Kenmerk"),
+           "qr_pending": "Hier komt een QR-code om te betalen zodra de factuur is uitgegeven.",
            "methods": {"cash": "contant", "card": "pin", "bank_transfer": "bankoverschrijving", "other": "anders"},
            "exempt": "vrij", "reverse": "verlegd", "none": "—", "rate": "{rate}"},
-    "en": {"bill_to": "Bill to", "invoice_date": "Invoice date", "due_date": "Due date",
+    "en": {"bill_to": "Bill to", "from": "From", "pay_heading": "Payment details", "page_of": "Page {i} of {n}", "invoice_date": "Invoice date", "due_date": "Due date",
            "supply_date": "Delivery date", "period": "Period", "reference": "Reference", "number": "Number",
            "desc": "Description", "qty": "Qty", "price": "Unit price", "disc": "Discount", "vat": "VAT",
            "amount": "Amount", "subtotal": "Subtotal excl. VAT", "discount": "Of which discount",
@@ -145,8 +147,10 @@ LABELS = {
            "notes": "Notes", "terms": "Payment terms", "vat_id": "VAT no.", "kvk": "Chamber of Commerce", "rsin": "RSIN",
            "iban": "IBAN", "customer_vat": "Customer VAT no.", "corrects": "Correction of invoice {n} of {d}",
            "deducts": "Addition to invoice {n} of {d}",
-           "pay": "Please pay {amount} by {due} to {iban} in the name of {name}, quoting {number}.",
            "paid_note": "Paid on {date} ({method}).", "page": "Page", "draft": "DRAFT",
+           "qr_scan": "Scan to pay|with your banking app",
+           "pay_rows": ("Amount due", "Pay by", "IBAN", "BIC", "Account name", "Reference"),
+           "qr_pending": "A QR code to pay with appears here once the invoice is issued.",
            "methods": {"cash": "cash", "card": "card", "bank_transfer": "bank transfer", "other": "other"},
            "exempt": "exempt", "reverse": "rev. charge", "none": "—", "rate": "{rate}"},
 }
@@ -206,6 +210,108 @@ def _block(page: pymupdf.Page, x: float, y: float, width: float, lines: list[Any
     return y
 
 
+QR_SIZE = 84  # points: about 3 cm, comfortably scannable from paper and screen
+RULE = (0.86, 0.88, 0.91)
+TINT = (0.955, 0.965, 0.98)
+WHITE = (1, 1, 1)
+
+
+def _draw_qr(page: pymupdf.Page, x: float, y: float, payload: str | None) -> None:
+    """The QR code with its top-left corner at (x, y); a dashed placeholder when there is no payload yet."""
+    rect = pymupdf.Rect(x, y, x + QR_SIZE, y + QR_SIZE)
+    page.draw_rect(rect, color=None, fill=WHITE, width=0)
+    if not payload:
+        page.draw_rect(rect, color=(0.7, 0.73, 0.78), width=0.8, dashes="[3 3] 0")
+        _write(page, x + QR_SIZE / 2 - _width("QR", 11, True) / 2, y + QR_SIZE / 2 + 4, "QR", 11, FAINT, bold=True)
+        return
+    matrix = qr_matrix(payload)
+    # A quiet zone of 3 modules inside the white box, so the code also scans on a tinted panel.
+    cell = QR_SIZE / (len(matrix) + 6)
+    shape = page.new_shape()
+    for r, row in enumerate(matrix):
+        c = 0
+        while c < len(row):
+            if not row[c]:
+                c += 1
+                continue
+            start = c
+            while c < len(row) and row[c]:
+                c += 1
+            left, top = x + (start + 3) * cell, y + (r + 3) * cell
+            # A hair of overlap avoids white seams between modules in some PDF viewers.
+            shape.draw_rect(pymupdf.Rect(left, top, x + (c + 3) * cell + 0.05, top + cell + 0.05))
+    shape.finish(color=None, fill=(0, 0, 0), width=0)
+    shape.commit()
+
+
+def _group_iban(iban: str) -> str:
+    iban = iban.replace(" ", "")
+    return " ".join(iban[i:i + 4] for i in range(0, len(iban), 4))
+
+
+def _payment_panel(pages: _Pages, y: float, details: list[tuple[str, str]], qr: dict, L: dict) -> float:
+    """A boxed payment section: what to pay, where and with which reference; the SEPA QR code beside it."""
+    show_qr = bool(qr.get("payload") or qr.get("pending"))
+    pad = 16
+    if show_qr:
+        caption = L["qr_scan"].split("|") if qr.get("payload") else _wrap(L["qr_pending"], QR_SIZE + 40, 7.5)[:3]
+    else:
+        caption = []
+    value_x = LEFT + pad + max(_width(label, 8.5) for label, _ in details) + 18
+    value_w = RIGHT - pad - (QR_SIZE + 24 if show_qr else 0) - value_x
+    rows = [(label, _wrap(value, value_w, 9, bold=i == 0)[:2]) for i, (label, value) in enumerate(details)]
+    text_h = 22 + sum(len(v) * 12 + 5 for _, v in rows)
+    qr_h = QR_SIZE + 6 + len(caption) * 10 if show_qr else 0
+    height = max(text_h, qr_h) + pad * 2 - 6
+    y = pages.room(y + 18, height + 4)
+    page = pages.page
+    page.draw_rect(pymupdf.Rect(LEFT, y, RIGHT, y + height), color=RULE, fill=TINT, width=0.6, radius=0.04)
+    ty = y + pad + 8
+    _write(page, LEFT + pad, ty, L["pay_heading"], 10, INK, bold=True)
+    ty += 21
+    for i, (label, values) in enumerate(rows):
+        _write(page, LEFT + pad, ty, label, 8.5, MUTED)
+        for j, v in enumerate(values):
+            _write(page, value_x, ty + j * 12, v, 9.5 if i == 0 else 9, INK, bold=i == 0)
+        ty += len(values) * 12 + 5
+    if show_qr:
+        qx = RIGHT - pad - QR_SIZE
+        qy = y + pad - 4
+        _draw_qr(page, qx, qy, qr.get("payload"))
+        cy = qy + QR_SIZE + 11
+        for k, c in enumerate(caption):
+            bold = bool(qr.get("payload")) and k == 0
+            _write(page, qx + QR_SIZE / 2 - _width(c, 7.5, bold) / 2, cy, c, 7.5,
+                   INK if qr.get("payload") else FAINT, bold=bold)
+            cy += 10
+    return y + height
+
+
+def _logo_rect(data: bytes, x: float, y: float, max_w: float, max_h: float) -> pymupdf.Rect | None:
+    try:
+        pix = pymupdf.Pixmap(data)
+    except Exception:  # noqa: BLE001 - an unreadable logo is left out, never a failed invoice
+        return None
+    if not pix.width or not pix.height:
+        return None
+    scale = min(max_w / pix.width, max_h / pix.height)
+    return pymupdf.Rect(x, y, x + pix.width * scale, y + pix.height * scale)
+
+
+def _footer_lines(seller: dict, L: dict, width: float) -> list[str]:
+    """Registration details on the first line, bank details on the second."""
+    sep = "   ·   "
+    company = [seller.get("legal_name") or seller.get("name"),
+               f"{L['kvk']}: {seller['kvk_number']}" if seller.get("kvk_number") else None,
+               f"{L['vat_id']}: {seller['vat_number']}" if seller.get("vat_number") else None,
+               f"{L['rsin']}: {seller['rsin']}" if seller.get("rsin") else None]
+    bank = [f"{L['iban']}: {_group_iban(seller['iban'])}" if seller.get("iban") else None,
+            f"BIC: {seller['bic']}" if seller.get("bic") else None,
+            seller.get("website")]
+    lines = [sep.join(p for p in group if p) for group in (company, bank)]
+    return [_wrap(t, width, 7.5)[0] if _width(t, 7.5) > width else t for t in lines if t]
+
+
 def render_invoice_pdf(payload: dict[str, Any]) -> bytes:
     """Render an issued-invoice snapshot, or current draft data for preview/download."""
     lang = payload.get("language") if payload.get("language") in LABELS else "nl"
@@ -218,7 +324,7 @@ def render_invoice_pdf(payload: dict[str, Any]) -> bytes:
     draft = payload.get("status") == "draft"
     number = payload.get("invoice_number") or L["draft"]
     title = (payload.get("title") or {}).get(lang) or ("Factuur" if lang == "nl" else "Invoice")
-    pages = _Pages(doc, number)
+    pages = _Pages(doc, f"{title} {number}")
     page = pages.page
     lines_in = payload.get("lines", [])
     has_discount = any(Decimal(str(x.get("discount_percent") or 0)) for x in lines_in)
@@ -230,47 +336,51 @@ def render_invoice_pdf(payload: dict[str, Any]) -> bytes:
         price_label = type_cols[1].split("|")[0 if lang == "nl" else 1]
 
     def header(pg: pymupdf.Page, top: float) -> float:
-        pg.draw_rect(pymupdf.Rect(LEFT, top, RIGHT, top + 25), color=(0.91, 0.94, 0.97), fill=(0.91, 0.94, 0.97))
-        _write(pg, cols["desc"], top + 16, L["desc"], 8, BODY, bold=True)
-        _write(pg, cols["qty"], top + 16, qty_label, 8, BODY, bold=True, right=True)
-        _write(pg, cols["price"], top + 16, price_label, 8, BODY, bold=True, right=True)
-        if cols["disc"]:
-            _write(pg, cols["disc"], top + 16, L["disc"], 8, BODY, bold=True, right=True)
-        _write(pg, cols["tax"], top + 16, L["vat"], 8, BODY, bold=True, right=True)
-        _write(pg, cols["amount"], top + 16, L["amount"], 8, BODY, bold=True, right=True)
+        pg.draw_rect(pymupdf.Rect(LEFT, top, RIGHT, top + 24), color=None, fill=INK, width=0)
+        for key, label, right in (("desc", L["desc"], False), ("qty", qty_label, True), ("price", price_label, True),
+                                  ("disc", L["disc"], True), ("tax", L["vat"], True), ("amount", L["amount"], True)):
+            if cols.get(key):
+                _write(pg, cols[key], top + 15.5, label, 8, WHITE, bold=True, right=right)
         return top + 41
 
-    # ---- heading: business name, document title and number
-    name = seller.get("name") or "Business name"
-    size = 22
-    while size > 12 and _width(name, size, True) > 300:
-        size -= 1
-    _write(page, LEFT, 55, name, size, INK, bold=True)
-    tsize = 21
-    while tsize > 11 and _width(title.upper(), tsize, True) > 230:
+    # ---- heading: logo or business name; document title and number
+    logo = payload.get("logo")
+    rect = _logo_rect(logo, LEFT, 36, 170, 52) if logo else None
+    if rect:
+        page.insert_image(rect, stream=logo)
+        head_bottom = rect.y1
+    else:
+        name = seller.get("name") or "Business name"
+        size = 22
+        while size > 12 and _width(name, size, True) > 300:
+            size -= 1
+        _write(page, LEFT, 62, name, size, INK, bold=True)
+        head_bottom = 66
+    tsize = 22
+    while tsize > 11 and _width(title.upper(), tsize, True) > 240:
         tsize -= 1
-    _write(page, RIGHT, 55, title.upper(), tsize, ACCENT, bold=True, right=True)
-    _write(page, RIGHT, 75, number, 10, (0.7, 0.2, 0.15) if draft else MUTED, bold=draft, right=True)
+    _write(page, RIGHT, 62, title.upper(), tsize, ACCENT, bold=True, right=True)
+    _write(page, RIGHT, 80, number, 10, (0.7, 0.2, 0.15) if draft else MUTED, bold=draft, right=True)
 
-    seller_lines = [seller.get("legal_name"), seller.get("address"), seller.get("postal_city")
+    # ---- parties
+    top = max(head_bottom, 84) + 30
+    _write(page, LEFT, top, L["from"], 7.5, FAINT, bold=True)
+    _write(page, LEFT, top + 15, seller.get("legal_name") or seller.get("name") or "", 9.5, INK, bold=True)
+    seller_lines = [seller.get("address"), seller.get("postal_city")
                     or " ".join(x for x in (seller.get("postal_code"), seller.get("city")) if x),
-                    seller.get("country"), seller.get("email"), seller.get("phone"),
-                    f"{L['kvk']}: {seller['kvk_number']}" if seller.get("kvk_number") else None,
-                    f"{L['vat_id']}: {seller['vat_number']}" if seller.get("vat_number") else None,
-                    f"{L['rsin']}: {seller['rsin']}" if seller.get("rsin") else None,
-                    f"{L['iban']}: {seller['iban']}" if seller.get("iban") else None,
-                    seller.get("website")]
-    end_seller = _block(page, LEFT, 90, 250, seller_lines, 9, MUTED, max_lines=12)
-
-    _write(page, 330, 100, L["bill_to"], 8, FAINT, bold=True)
-    customer_lines = [customer.get("legal_name") or customer.get("name"), customer.get("address"),
+                    seller.get("country"), seller.get("email"), seller.get("phone"), seller.get("website")]
+    end_seller = _block(page, LEFT, top + 29, 250, seller_lines, 9, MUTED, max_lines=9)
+    cx = 320
+    _write(page, cx, top, L["bill_to"], 7.5, FAINT, bold=True)
+    _write(page, cx, top + 15, customer.get("legal_name") or customer.get("name") or "", 9.5, INK, bold=True)
+    customer_lines = [customer.get("address"),
                       " ".join(str(x) for x in (customer.get("postal_code"), customer.get("city")) if x),
                       customer.get("country"), customer.get("email"),
                       f"{L['customer_vat']}: {customer['tax_number']}" if customer.get("tax_number") else None]
-    end_customer = _block(page, 330, 114, RIGHT - 330, customer_lines, 9, BODY, max_lines=9)
+    end_customer = _block(page, cx, top + 29, RIGHT - cx, customer_lines, 9, BODY, max_lines=9)
 
-    # ---- dates and references
-    meta = [(L["invoice_date"], _fmt_date(payload.get("invoice_date")))]
+    # ---- details strip: number, dates and references
+    meta = [(L["number"], number), (L["invoice_date"], _fmt_date(payload.get("invoice_date")))]
     if payload.get("document_kind") not in ("credit_note",) and not payload.get("payment_method") in ("cash", "card"):
         meta.append((L["due_date"], _fmt_date(payload.get("due_date"))))
     if payload.get("supply_date"):
@@ -278,26 +388,34 @@ def render_invoice_pdf(payload: dict[str, Any]) -> bytes:
     if payload.get("period_start") and payload.get("period_end"):
         meta.append((L["period"], f"{_fmt_date(payload['period_start'])} – {_fmt_date(payload['period_end'])}"))
     if payload.get("reference"):
-        meta.append((L["reference"], str(payload["reference"])))
-    y = max(end_seller, end_customer, 214) + 10
-    x = LEFT
+        meta.append((L["reference"], str(payload["reference"])[:60]))
+    rows_meta: list[list[tuple[str, str, float]]] = [[]]
+    x = LEFT + 14
     for label, value in meta:
-        width = max(_width(label, 8, True), _width(value, 9)) + 24
-        if x + width > RIGHT:
-            x = LEFT
-            y += 28
-        _write(page, x, y, label, 8, FAINT, bold=True)
-        _write(page, x, y + 12, value, 9, BODY)
+        width = max(_width(label, 7.5, True), _width(value, 9.5, True)) + 30
+        if x + width > RIGHT - 10 and rows_meta[-1]:
+            rows_meta.append([])
+            x = LEFT + 14
+        rows_meta[-1].append((label, value, x))
         x += width
-    y += 22
+    y = max(end_seller, end_customer) + 12
+    strip_h = 16 + 30 * len(rows_meta)
+    page.draw_rect(pymupdf.Rect(LEFT, y, RIGHT, y + strip_h), color=None, fill=TINT, width=0)
+    page.draw_line((LEFT, y), (LEFT, y + strip_h), color=ACCENT, width=2.5)
+    ry = y + 20
+    for row in rows_meta:
+        for label, value, mx in row:
+            _write(page, mx, ry, label, 7.5, FAINT, bold=True)
+            _write(page, mx, ry + 13, value, 9.5, INK, bold=True)
+        ry += 30
+    y += strip_h + 8
     related = payload.get("related_invoice")
     if related:
         key = "corrects" if payload.get("document_kind") == "credit_note" else "deducts"
-        y += 6
+        y += 12
         _write(page, LEFT, y, L[key].format(n=related.get("invoice_number"), d=_fmt_date(related.get("invoice_date"))),
                9, INK, bold=True)
-        y += 6
-    y = header(page, y + 10)
+    y = header(page, y + 14)
 
     # ---- lines
     for line in lines_in:
@@ -314,17 +432,18 @@ def render_invoice_pdf(payload: dict[str, Any]) -> bytes:
         unit = line.get("unit")
         qty = _quantity(line.get("quantity", ""))
         _write(page, cols["qty"], y, f"{qty} {unit}" if unit and unit not in ("unit", "uur") or (unit == "uur" and
-               not type_cols) else qty, 8, BODY, right=True)
-        _write(page, cols["price"], y, money(line.get("unit_price")), 8, BODY, right=True)
+               not type_cols) else qty, 8.5, BODY, right=True)
+        _write(page, cols["price"], y, money(line.get("unit_price")), 8.5, BODY, right=True)
         if cols["disc"] and Decimal(str(line.get("discount_percent") or 0)):
-            _write(page, cols["disc"], y, f"{_quantity(line['discount_percent'])}%", 8, BODY, right=True)
-        _write(page, cols["tax"], y, _vat_label(line.get("vat_code") or "21", line.get("tax_rate"), L), 8, BODY,
+            _write(page, cols["disc"], y, f"{_quantity(line['discount_percent'])}%", 8.5, BODY, right=True)
+        _write(page, cols["tax"], y, _vat_label(line.get("vat_code") or "21", line.get("tax_rate"), L), 8.5, BODY,
                right=True)
-        _write(page, cols["amount"], y, money(line.get("line_subtotal", line.get("line_total"))), 8, BODY, right=True)
+        _write(page, cols["amount"], y, money(line.get("line_subtotal", line.get("line_total"))), 8.5, INK,
+               right=True)
         y += height
-        page.draw_line((LEFT, y - 10), (RIGHT, y - 10), color=(0.9, 0.91, 0.93), width=0.4)
+        page.draw_line((LEFT, y - 10), (RIGHT, y - 10), color=RULE, width=0.5)
 
-    # ---- totals with VAT per rate
+    # ---- totals with VAT per rate; the amount to pay in a solid band
     breakdown = payload.get("vat_breakdown") or []
     rows: list[tuple[str, Any, bool]] = [(L["subtotal"], payload.get("subtotal"), False)]
     if Decimal(str(payload.get("discount_total") or 0)):
@@ -349,46 +468,70 @@ def render_invoice_pdf(payload: dict[str, Any]) -> bytes:
         rows.append((L["credited"], -credited, False))
     if (paid or credited) and payload.get("document_kind") in ("invoice", "debit_note"):
         rows.append((L["balance"], payload.get("balance_due"), True))
-    y = pages.room(y, 30 + 20 * len(rows))
+    y = pages.room(y, 30 + 22 * len(rows))
     page = pages.page
-    y += 12
+    y += 8
+    tx = 320
     for label, amount, bold in rows:
-        size, color = (10, INK) if bold else (9, MUTED)
-        _write(page, 330, y, label, size, color, bold=bold)
         value = (_fmt_money(payload["tax_total_eur"], "EUR", lang) if label == L["vat_eur"] else money(amount))
-        _write(page, cols["amount"], y, value, size, color, bold=bold, right=True)
-        y += 19
+        if bold:
+            y += 4
+            page.draw_rect(pymupdf.Rect(tx - 10, y - 15, RIGHT, y + 9), color=None, fill=ACCENT, width=0)
+            _write(page, tx, y, label, 10.5, WHITE, bold=True)
+            _write(page, cols["amount"], y, value, 11, WHITE, bold=True, right=True)
+            y += 26
+        else:
+            _write(page, tx, y, label, 9, MUTED)
+            _write(page, cols["amount"], y, value, 9, BODY, right=True)
+            y += 19
 
-    # ---- legal wording, payment instructions, notes
-    blocks: list[tuple[str | None, list[str], bool]] = []
+    # ---- legal wording, payment, notes
     wording = (payload.get("wording") or {}).get(lang) or []
     if wording:
-        blocks.append((None, wording, True))
+        text_lines = [t for para in wording for t in _wrap(para, RIGHT - LEFT - 12, 8.5, bold=True)][:12]
+        y = pages.room(y + 10, len(text_lines) * 12 + 6)
+        page = pages.page
+        page.draw_line((LEFT, y - 9), (LEFT, y - 9 + len(text_lines) * 12), color=ACCENT, width=2)
+        for t in text_lines:
+            _write(page, LEFT + 10, y, t, 8.5, INK, bold=True)
+            y += 12
     kind = payload.get("document_kind") or "invoice"
     balance = Decimal(str(payload.get("balance_due") or 0))
     if kind in ("invoice", "debit_note") and payload.get("payments") and payload.get("payment_method") in ("cash", "card"):
         p0 = payload["payments"][0]
-        blocks.append((None, [L["paid_note"].format(date=_fmt_date(p0.get("paid_at")),
-                                                    method=L["methods"].get(p0.get("method"), p0.get("method")))],
-                       False))
+        y = pages.room(y + 12, 14)
+        _write(pages.page, LEFT, y, L["paid_note"].format(date=_fmt_date(p0.get("paid_at")),
+                                                          method=L["methods"].get(p0.get("method"), p0.get("method"))),
+               9, INK, bold=True)
+        y += 6
     elif kind in ("invoice", "debit_note") and balance > 0 and seller.get("iban"):
-        blocks.append((None, [L["pay"].format(amount=money(balance), due=_fmt_date(payload.get("due_date")),
-                                              iban=seller["iban"], name=seller.get("legal_name") or seller.get("name"),
-                                              number=number)], False))
-    if payload.get("notes"):
-        blocks.append((L["notes"], [str(payload["notes"])[:2000]], False))
-    if payload.get("terms"):
-        blocks.append((L["terms"], [str(payload["terms"])[:2000]], False))
-    for heading, paragraphs, strong in blocks:
-        text_lines = [t for para in paragraphs for t in _wrap(para, RIGHT - LEFT, 8.5)][:30]
-        y = pages.room(y + 10, (16 if heading else 4) + len(text_lines) * 12)
+        r = L["pay_rows"]
+        details = [(r[0], money(balance)), (r[1], _fmt_date(payload.get("due_date"))),
+                   (r[2], _group_iban(seller["iban"]))]
+        if seller.get("bic"):
+            details.append((r[3], seller["bic"]))
+        details += [(r[4], seller.get("legal_name") or seller.get("name") or ""), (r[5], number)]
+        y = _payment_panel(pages, y, details, payload.get("payment_qr") or {}, L)
+    for heading, body in ((L["notes"], payload.get("notes")), (L["terms"], payload.get("terms"))):
+        if not body:
+            continue
+        text_lines = _wrap(str(body)[:2000], RIGHT - LEFT, 8.5)[:30]
+        y = pages.room(y + 16, 16 + len(text_lines) * 12)
         page = pages.page
-        if heading:
-            _write(page, LEFT, y, heading, 9, BODY, bold=True)
-            y += 14
-        for text_line in text_lines:
-            _write(page, LEFT, y, text_line, 8.5, INK if strong else MUTED, bold=strong)
+        _write(page, LEFT, y, heading, 8.5, INK, bold=True)
+        y += 14
+        for t in text_lines:
+            _write(page, LEFT, y, t, 8.5, MUTED)
             y += 12
+
+    # ---- footer on every page: the business's registration details and page numbers
+    footer = _footer_lines(seller, L, RIGHT - LEFT - 70)
+    total = len(doc)
+    for i, pg in enumerate(doc):
+        pg.draw_line((LEFT, FOOTER_Y), (RIGHT, FOOTER_Y), color=RULE, width=0.6)
+        for j, t in enumerate(footer):
+            _write(pg, LEFT, FOOTER_Y + 13 + j * 10, t, 7.5, MUTED)
+        _write(pg, RIGHT, FOOTER_Y + 13, L["page_of"].format(i=i + 1, n=total), 7.5, MUTED, right=True)
 
     out = doc.tobytes(garbage=4, deflate=True)
     for key in [k for k in _PAGE_FONTS if k[0] == id(doc)]:
