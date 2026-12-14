@@ -147,7 +147,7 @@ export default function BulkJobPage() {
     <div className="mx-auto max-w-[1500px]">
       <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-end">
         <div className="min-w-0 flex-1">
-          <Link href="/bulk" className="mb-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> Bulk editor</Link>
+          <Link href="/bulk" className="tap mb-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> Bulk editor</Link>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="truncate text-2xl font-semibold tracking-tight">{job.name}</h1>
             <JobStatusBadge status={job.status} />
@@ -199,7 +199,7 @@ export default function BulkJobPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="relative min-w-48 flex-1">
                     <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                    <Input className="h-8 pl-8 text-sm" placeholder="Filter files…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+                    <Input className="pl-8 md:h-8" placeholder="Filter files…" value={filter} onChange={(e) => setFilter(e.target.value)} />
                   </div>
                   {editable && (
                     <>
@@ -414,8 +414,8 @@ function RuleRow({ rule, onChange, onRemove, onUseChecked, disabled, checkedCoun
     <div className={`space-y-2 rounded-lg border p-3 ${!rule.enabled ? "opacity-60" : ""}`}>
       <div className="grid grid-cols-[1fr_auto] gap-2">
         <div className="space-y-2">
-          <Input className="h-8" placeholder="Find text, e.g. ABC Company B.V." value={rule.find} disabled={disabled} onChange={(e) => onChange({ ...rule, find: e.target.value })} />
-          <Input className="h-8" placeholder="Replace with, e.g. XYZ Company B.V." value={rule.replace} disabled={disabled} onChange={(e) => onChange({ ...rule, replace: e.target.value })} />
+          <Input className="md:h-8" placeholder="Find text, e.g. ABC Company B.V." value={rule.find} disabled={disabled} onChange={(e) => onChange({ ...rule, find: e.target.value })} />
+          <Input className="md:h-8" placeholder="Replace with, e.g. XYZ Company B.V." value={rule.replace} disabled={disabled} onChange={(e) => onChange({ ...rule, replace: e.target.value })} />
         </div>
         <div className="flex flex-col items-center gap-2">
           <Tooltip content={rule.enabled ? "Disable rule" : "Enable rule"}><span><Switch checked={rule.enabled} disabled={disabled} onCheckedChange={(v) => onChange({ ...rule, enabled: v })} /></span></Tooltip>
@@ -427,7 +427,7 @@ function RuleRow({ rule, onChange, onRemove, onUseChecked, disabled, checkedCoun
         <label className="flex items-center gap-1.5"><Checkbox checked={rule.whole_word} disabled={disabled} onCheckedChange={(v) => onChange({ ...rule, whole_word: !!v })} /> Whole words</label>
         <div className="flex items-center gap-1.5">
           <ListFilter className="h-3.5 w-3.5 text-muted-foreground" />
-          <NativeSelect className="h-7 w-auto py-0 text-xs" value={rule.scope} disabled={disabled} onChange={(e) => onChange({ ...rule, scope: e.target.value as Rule["scope"], company_id: e.target.value === "company" ? rule.company_id ?? companyId : null })}>
+          <NativeSelect className="w-auto md:h-7 md:py-0 md:text-xs" value={rule.scope} disabled={disabled} onChange={(e) => onChange({ ...rule, scope: e.target.value as Rule["scope"], company_id: e.target.value === "company" ? rule.company_id ?? companyId : null })}>
             <option value="all">All documents in batch</option>
             <option value="selected">Selected documents ({rule.document_ids.length})</option>
             <option value="company">One company</option>
@@ -435,9 +435,9 @@ function RuleRow({ rule, onChange, onRemove, onUseChecked, disabled, checkedCoun
         </div>
       </div>
       {rule.scope === "selected" && !disabled && (
-        <Button size="sm" variant="outline" className="h-7 text-xs" disabled={!checkedCount} onClick={onUseChecked}>Use the {checkedCount} checked document(s)</Button>
+        <Button size="sm" variant="outline" className="md:h-7 md:text-xs" disabled={!checkedCount} onClick={onUseChecked}>Use the {checkedCount} checked document(s)</Button>
       )}
-      {rule.scope === "company" && <CompanySelect className="h-8 text-xs" value={rule.company_id} allowNone={false} disabled={disabled || !!companyId} onChange={(id) => onChange({ ...rule, company_id: id })} />}
+      {rule.scope === "company" && <CompanySelect className="md:h-8 md:text-xs" value={rule.company_id} allowNone={false} disabled={disabled || !!companyId} onChange={(id) => onChange({ ...rule, company_id: id })} />}
     </div>
   );
 }
@@ -529,8 +529,8 @@ function OverridesDialog({ jobId, item, rules, onClose, onSaved }: { jobId: stri
           <Label>Extra rules for this document only</Label>
           {extra.map((r, i) => (
             <div key={i} className="flex gap-2">
-              <Input className="h-8" placeholder="Find" value={r.find} onChange={(e) => setExtra(extra.map((x, j) => (j === i ? { ...x, find: e.target.value } : x)))} />
-              <Input className="h-8" placeholder="Replace" value={r.replace} onChange={(e) => setExtra(extra.map((x, j) => (j === i ? { ...x, replace: e.target.value } : x)))} />
+              <Input className="md:h-8" placeholder="Find" value={r.find} onChange={(e) => setExtra(extra.map((x, j) => (j === i ? { ...x, find: e.target.value } : x)))} />
+              <Input className="md:h-8" placeholder="Replace" value={r.replace} onChange={(e) => setExtra(extra.map((x, j) => (j === i ? { ...x, replace: e.target.value } : x)))} />
               <Button size="icon-sm" variant="ghost" onClick={() => setExtra(extra.filter((_, j) => j !== i))}><Trash2 /></Button>
             </div>
           ))}

@@ -457,7 +457,7 @@ export function PickBanner({ target, onCancel }: { target: PickTarget; onCancel:
     <div className="fixed inset-x-0 top-3 z-50 mx-auto flex w-fit max-w-[95vw] items-center gap-3 rounded-full border border-primary/40 bg-card px-4 py-2 text-sm shadow-lg">
       <MousePointerClick className="h-4 w-4 shrink-0 text-primary" />
       <span>Click the number for <b>{target.label}</b> on the page</span>
-      <Button size="sm" variant="ghost" className="h-7" onClick={onCancel}>Cancel</Button>
+      <Button size="sm" variant="ghost" className="md:h-7" onClick={onCancel}>Cancel</Button>
     </div>
   );
 }

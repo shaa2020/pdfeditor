@@ -168,8 +168,8 @@ export function InlineEditor({
         <input ref={ref} {...common} onChange={(e) => setText(e.target.value)} />
       )}
       <div className="mt-1.5 flex flex-wrap items-center gap-1 rounded-xl border bg-card p-1 shadow-lg">
-        <Button size="sm" className="h-7 px-2.5" loading={busy} onClick={() => onSubmit(text)}><Check /> {submitLabel}</Button>
-        {onDelete && <Button size="sm" variant="ghost" className="h-7 px-2" onClick={onDelete} title="Remove this text from the page"><Eraser /> Delete</Button>}
+        <Button size="sm" className="md:h-7 md:px-2.5" loading={busy} onClick={() => onSubmit(text)}><Check /> {submitLabel}</Button>
+        {onDelete && <Button size="sm" variant="ghost" className="md:h-7 md:px-2" onClick={onDelete} title="Remove this text from the page"><Eraser /> Delete</Button>}
         {toolbar}
         <div className="flex-1" />
         {onMore && <Button size="icon-sm" variant="ghost" onClick={onMore} aria-label="More options" title="More options in the side panel"><MoreHorizontal /></Button>}

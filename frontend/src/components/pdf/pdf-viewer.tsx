@@ -340,7 +340,7 @@ export function PdfViewer({
         </Tooltip>
         {selectable && (
           <Tooltip content="Select an area on the page to replace its text">
-            <Button variant={selecting ? "default" : "ghost"} size="sm" className="h-7" onClick={() => setSelecting((s) => !s)} aria-label="Select area">
+            <Button variant={selecting ? "default" : "ghost"} size="sm" className="md:h-7" onClick={() => setSelecting((s) => !s)} aria-label="Select area">
               <Crop /> <span className={cn(compact && "hidden 2xl:inline")}>Select area</span>
             </Button>
           </Tooltip>

@@ -49,7 +49,7 @@ function ForgotForm() {
         </div>
         <Button type="submit" size="lg" className="w-full" loading={busy}>Send reset link</Button>
         <p className="text-center text-sm">
-          <Link href="/login" className="text-primary hover:underline">Back to sign in</Link>
+          <Link href="/login" className="tap text-primary hover:underline">Back to sign in</Link>
         </p>
       </form>
     </div>

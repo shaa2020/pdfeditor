@@ -80,7 +80,7 @@ function SignupForm() {
         <Button type="submit" size="lg" className="w-full" loading={busy}>Create account</Button>
         {!firstRun && (
           <p className="text-center text-sm text-muted-foreground">
-            Already have an account? <Link href="/login" className="font-medium text-primary hover:underline">Sign in</Link>
+            Already have an account? <Link href="/login" className="tap font-medium text-primary hover:underline">Sign in</Link>
           </p>
         )}
       </form>

@@ -62,14 +62,14 @@ function LoginForm() {
         <div className="space-y-1.5">
           <div className="flex items-baseline justify-between">
             <Label htmlFor="password">Password</Label>
-            <Link href="/forgot-password" className="text-sm text-primary hover:underline">Forgot password?</Link>
+            <Link href="/forgot-password" className="tap text-sm text-primary hover:underline">Forgot password?</Link>
           </div>
           <Input id="password" type="password" required value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
         </div>
         <Button type="submit" size="lg" className="w-full" loading={busy}>Sign in</Button>
         {status?.registration_open && (
           <p className="text-center text-sm text-muted-foreground">
-            New to DocuFlow? <Link href="/signup" className="font-medium text-primary hover:underline">Create an account</Link>
+            New to DocuFlow? <Link href="/signup" className="tap font-medium text-primary hover:underline">Create an account</Link>
           </p>
         )}
       </form>

@@ -73,7 +73,7 @@ function InvoicesContent() {
     <div className="mx-auto max-w-7xl">
       <PageHeader title="Invoices" description="Create, issue, and track invoices for your businesses."
         actions={<Button asChild><Link href="/invoices/new"><Plus /> New invoice</Link></Button>} />
-      <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      <div className="mb-5 grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-3">
         {[
           { label: "Drafts", value: summary?.draft, hint: "Ready to review", icon: FileText, tone: "text-muted-foreground" },
           { label: "Outstanding", value: summary?.outstanding, hint: "Awaiting payment", icon: ArrowDownLeft, tone: "text-primary" },
@@ -81,9 +81,9 @@ function InvoicesContent() {
           { label: "Paid", value: summary?.paid, hint: "Received in full", icon: FileText, tone: "text-success" },
           { label: "Revenue excl. VAT", value: summary?.revenue, hint: "Issued invoices minus credit notes; pro formas excluded", icon: ArrowDownLeft, tone: "text-primary" },
           { label: "VAT charged", value: summary?.vat, hint: "For your VAT return, per currency", icon: FileText, tone: "text-muted-foreground" },
-        ].map((item) => <Card key={item.label}><CardContent className="flex items-start justify-between p-4 sm:p-5">
-          <div><p className="text-sm text-muted-foreground">{item.label}</p><p className="mt-1 text-xl font-semibold tracking-tight">{summaryAmounts(item.value)}</p><p className="mt-1 text-xs text-muted-foreground">{item.hint}</p></div>
-          <item.icon className={`mt-1 h-5 w-5 ${item.tone}`} />
+        ].map((item) => <Card key={item.label}><CardContent className="flex items-start justify-between gap-2 p-3.5 sm:p-5">
+          <div className="min-w-0"><p className="truncate text-[13px] text-muted-foreground sm:text-sm">{item.label}</p><p className="mt-1 break-words text-lg font-semibold tracking-tight tabular-nums sm:text-xl">{summaryAmounts(item.value)}</p><p className="mt-1 hidden text-xs text-muted-foreground sm:block">{item.hint}</p></div>
+          <item.icon className={`mt-0.5 h-4 w-4 shrink-0 sm:mt-1 sm:h-5 sm:w-5 ${item.tone}`} />
         </CardContent></Card>)}
       </div>
       <div className="mb-4 flex flex-col gap-3 sm:flex-row">
@@ -99,7 +99,7 @@ function InvoicesContent() {
       </div>
       <div className="mb-3 flex gap-1 overflow-x-auto border-b" role="tablist" aria-label="Invoice status">
         {tabs.map((item) => <button key={item.value} role="tab" aria-selected={tab === item.value} onClick={() => setTab(item.value)}
-          className={`shrink-0 border-b-2 px-3 py-2 text-sm ${tab === item.value ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
+          className={`min-h-11 shrink-0 border-b-2 px-3 py-2 text-[15px] md:min-h-0 md:text-sm ${tab === item.value ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
           {item.label}{item.value === "all" ? <span className="ml-2 text-xs text-muted-foreground">{invoices?.length ?? ""}</span> : null}
         </button>)}
       </div>

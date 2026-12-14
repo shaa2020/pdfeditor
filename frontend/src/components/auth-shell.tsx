@@ -7,7 +7,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="grid min-h-dvh grid-rows-[auto_1fr] lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] lg:grid-rows-1">
       <aside className="relative flex flex-col overflow-hidden bg-sidebar px-6 py-6 text-white sm:px-10 lg:px-14 lg:py-12">
-        <Link href="/login" className="flex items-center gap-2.5">
+        <Link href="/login" className="flex min-h-11 items-center gap-2.5 self-start">
           <BrandMark />
           <span className="text-[17px] font-bold tracking-[-0.01em]">DocuFlow</span>
         </Link>

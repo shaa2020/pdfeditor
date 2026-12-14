@@ -239,7 +239,7 @@ export function InvoiceForm({ draft, onSaved }: { draft?: DraftInvoice; onSaved:
             {companies?.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </NativeSelect>
         </Field>
-        <Field label="Customer" hint={companyId ? <Link className="text-primary hover:underline" href={`/customers?company_id=${encodeURIComponent(companyId)}`}>Manage customers</Link> : null}>
+        <Field label="Customer" hint={companyId ? <Link className="tap text-primary hover:underline" href={`/customers?company_id=${encodeURIComponent(companyId)}`}>Manage customers</Link> : null}>
           <NativeSelect value={customerId} onChange={(e) => setCustomerId(e.target.value)} required disabled={!customers?.length || (editing && isCredit)}>
             <option value="">{customers?.length ? "Choose a customer" : "Add a customer first"}</option>
             {customers?.filter((x) => !x.is_archived || x.id === customerId).map((x) => <option key={x.id} value={x.id}>{x.legal_name || x.name}{x.is_business ? "" : " (consumer)"}</option>)}

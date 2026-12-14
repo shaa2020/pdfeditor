@@ -141,21 +141,21 @@ export default function DashboardPage() {
         <Card>
           <CardHeader className="flex-row items-center justify-between">
             <CardTitle>Recently uploaded</CardTitle>
-            <Link href="/documents" className="text-[13px] font-medium text-primary hover:underline">See all</Link>
+            <Link href="/documents" className="tap text-[13px] font-medium text-primary hover:underline">See all</Link>
           </CardHeader>
           <CardContent>{data ? <DocList docs={data.recent_uploads.slice(0, 5)} empty="No documents uploaded yet." /> : <Skeleton className="h-40" />}</CardContent>
         </Card>
         <Card>
           <CardHeader className="flex-row items-center justify-between">
             <CardTitle>Recently edited</CardTitle>
-            <Link href="/documents?edited=true" className="text-[13px] font-medium text-primary hover:underline">See all</Link>
+            <Link href="/documents?edited=true" className="tap text-[13px] font-medium text-primary hover:underline">See all</Link>
           </CardHeader>
           <CardContent>{data ? <DocList docs={data.recent_edits.slice(0, 5)} empty="No documents edited yet." editedTime /> : <Skeleton className="h-40" />}</CardContent>
         </Card>
         <Card>
           <CardHeader className="flex-row items-center justify-between">
             <CardTitle>Activity</CardTitle>
-            <Link href="/history?tab=audit" className="text-[13px] font-medium text-primary hover:underline">Audit log</Link>
+            <Link href="/history?tab=audit" className="tap text-[13px] font-medium text-primary hover:underline">Audit log</Link>
           </CardHeader>
           <CardContent>
             {!data ? (

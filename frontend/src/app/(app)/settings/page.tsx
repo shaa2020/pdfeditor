@@ -116,7 +116,7 @@ function UsersCard() {
               <TR key={u.id}>
                 <TD><div className="font-medium">{u.full_name || u.email}</div><div className="text-xs text-muted-foreground">{u.email}</div></TD>
                 <TD data-label="Role">
-                  <NativeSelect className="h-8 w-32" value={u.role} disabled={u.id === me?.id}
+                  <NativeSelect className="w-32 md:h-8" value={u.role} disabled={u.id === me?.id}
                     onChange={(e) => api.patch(`/auth/users/${u.id}`, { role: e.target.value }).then(() => { toast.success("Role updated"); reload(true); }).catch((err) => toast.error(err.message))}>
                     <option value="admin">Admin</option>
                     <option value="editor">Editor</option>

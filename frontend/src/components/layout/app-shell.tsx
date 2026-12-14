@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LogOut, Monitor, Moon, MoreHorizontal, Sun } from "lucide-react";
+import { ChevronRight, LogOut, Monitor, Moon, MoreHorizontal, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useAuth } from "@/components/auth-provider";
 import { Brand, BrandMark, isActive, NAV, RailNav, SETTINGS_ITEM, SidebarLink, SidebarNav } from "@/components/layout/sidebar";
@@ -83,7 +83,8 @@ function AccountMenu({ user, trigger, side = "bottom", align = "end" }: { user: 
   );
 }
 
-const TABS = ["/", "/documents", "/editor", "/bulk"];
+// Phone tab bar: what customers do most. Everything else is under More.
+const TABS = ["/", "/invoices", "/documents", "/editor"];
 
 function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: boolean }) {
   const pathname = usePathname();
@@ -91,9 +92,9 @@ function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: bo
   return (
     <nav
       aria-label="Main"
-      className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t bg-card/95 backdrop-blur-md md:hidden"
+      className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-border/70 bg-card/80 backdrop-blur-xl backdrop-saturate-150 md:hidden"
     >
-      <ul className="mx-auto grid max-w-md grid-cols-5">
+      <ul className="mx-auto grid max-w-lg grid-cols-5">
         {items.map((item) => {
           const active = isActive(pathname, item.href) && !moreActive;
           const Icon = item.icon;
@@ -102,11 +103,9 @@ function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: bo
               <Link
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                className={cn("flex h-16 flex-col items-center justify-center gap-1 text-[11px] font-medium", active ? "text-foreground" : "text-muted-foreground")}
+                className={cn("flex h-[52px] flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium tracking-[0.01em] transition-colors active:opacity-60", active ? "text-primary" : "text-muted-foreground")}
               >
-                <span className={cn("flex h-7 w-12 items-center justify-center rounded-full transition-colors", active && "bg-highlight text-highlight-foreground")}>
-                  <Icon className="h-[19px] w-[19px]" />
-                </span>
+                <Icon className="h-6 w-6" strokeWidth={active ? 2.3 : 1.8} aria-hidden />
                 {item.short}
               </Link>
             </li>
@@ -116,11 +115,10 @@ function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: bo
           <button
             type="button"
             onClick={onMore}
-            className={cn("flex h-16 w-full flex-col items-center justify-center gap-1 text-[11px] font-medium", moreActive ? "text-foreground" : "text-muted-foreground")}
+            aria-haspopup="dialog"
+            className={cn("flex h-[52px] w-full flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium tracking-[0.01em] transition-colors active:opacity-60", moreActive ? "text-primary" : "text-muted-foreground")}
           >
-            <span className={cn("flex h-7 w-12 items-center justify-center rounded-full", moreActive && "bg-highlight text-highlight-foreground")}>
-              <MoreHorizontal className="h-[19px] w-[19px]" />
-            </span>
+            <MoreHorizontal className="h-6 w-6" strokeWidth={moreActive ? 2.3 : 1.8} aria-hidden />
             More
           </button>
         </li>
@@ -144,7 +142,7 @@ function MoreSheet({ open, onOpenChange, user }: { open: boolean; onOpenChange: 
             <div className="truncate text-xs text-muted-foreground">{user.email} · <span className="capitalize">{user.role}</span></div>
           </div>
         </div>
-        <ul className="grid grid-cols-3 gap-2">
+        <ul className="divide-y overflow-hidden rounded-xl border bg-card">
           {extra.map((item) => {
             const Icon = item.icon;
             const active = isActive(pathname, item.href);
@@ -153,20 +151,19 @@ function MoreSheet({ open, onOpenChange, user }: { open: boolean; onOpenChange: 
                 <Link
                   href={item.href}
                   onClick={() => onOpenChange(false)}
-                  className={cn(
-                    "flex flex-col items-center gap-2 rounded-xl border p-3 text-center text-[13px] font-medium",
-                    active ? "border-primary/40 bg-accent text-accent-foreground" : "hover:bg-muted",
-                  )}
+                  aria-current={active ? "page" : undefined}
+                  className={cn("flex min-h-12 items-center gap-3 px-3.5 text-[16px] active:bg-muted", active && "font-semibold text-primary")}
                 >
-                  <Icon className="h-5 w-5" />
-                  {item.short}
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"><Icon className="h-[18px] w-[18px]" aria-hidden /></span>
+                  <span className="flex-1">{item.label}</span>
+                  <ChevronRight className="h-4 w-4 text-muted-foreground/60" aria-hidden />
                 </Link>
               </li>
             );
           })}
         </ul>
         <ThemeChoice />
-        <button type="button" onClick={logout} className="flex h-11 items-center justify-center gap-2 rounded-xl border text-sm font-medium text-destructive hover:bg-destructive/5">
+        <button type="button" onClick={logout} className="flex h-12 items-center justify-center gap-2 rounded-xl border bg-card text-[16px] font-medium text-destructive active:bg-destructive/5">
           <LogOut className="h-4 w-4" /> Sign out
         </button>
       </DialogContent>
@@ -227,16 +224,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Phone top bar */}
-      <header className="sticky top-0 z-20 flex h-14 items-center justify-between bg-sidebar px-4 md:hidden">
-        <Link href="/" className="flex items-center gap-2" aria-label="DocuFlow home">
-          <BrandMark className="h-7 w-7" />
-          <span className="text-[15px] font-bold text-white">DocuFlow</span>
-        </Link>
-        <AccountMenu user={user} trigger={<button type="button" aria-label="Account" className="rounded-full p-1"><Avatar user={user} /></button>} />
+      <header className="safe-top sticky top-0 z-20 border-b border-border/70 bg-background/80 backdrop-blur-xl backdrop-saturate-150 md:hidden">
+        <div className="flex h-12 items-center justify-between pl-4 pr-1.5">
+          <Link href="/" className="flex h-11 items-center gap-2" aria-label="DocuFlow home">
+            <BrandMark className="h-7 w-7" />
+            <span className="text-[17px] font-semibold tracking-[-0.01em]">DocuFlow</span>
+          </Link>
+          <AccountMenu user={user} trigger={<button type="button" aria-label="Account" className="flex h-11 w-11 items-center justify-center rounded-full active:opacity-60"><Avatar user={user} /></button>} />
+        </div>
       </header>
 
       <div className="md:pl-[84px] lg:pl-64">
-        <main className="mx-auto w-full px-4 pb-28 pt-5 sm:px-6 md:pb-10 md:pt-8 lg:px-10">{children}</main>
+        <main className="mx-auto w-full min-w-0 px-4 pb-[calc(env(safe-area-inset-bottom)+6rem)] pt-4 sm:px-6 md:pb-10 md:pt-8 lg:px-10">{children}</main>
       </div>
 
       <BottomTabs onMore={() => setMoreOpen(true)} moreActive={moreActive} />

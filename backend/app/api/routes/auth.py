@@ -186,6 +186,18 @@ def me(user: User = Depends(get_current_user)):
     return user
 
 
+@router.get("/session")
+def session(request: Request, db: Session = Depends(get_db)):
+    """Who is signed in, if anyone. Always 200 so public pages load without an error."""
+    try:
+        user = get_current_user(request, db)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            return {"user": None}
+        raise
+    return {"user": UserOut.model_validate(user).model_dump(mode="json")}
+
+
 # ---- user administration (admins only)
 
 @router.get("/users", response_model=list[UserOut])

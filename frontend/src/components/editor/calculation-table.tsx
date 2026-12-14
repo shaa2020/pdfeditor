@@ -38,7 +38,7 @@ export function CalculationTable({
         <div className="flex items-center justify-between gap-2">
           {title && <h3 className="text-sm font-semibold">{title}</h3>}
           {csv && (
-            <Button size="sm" variant="outline" className="h-7 gap-1 px-2 text-xs" onClick={() => (csv.path ? download(csv.path, csv.filename) : saveCsv(rows, csv.filename))}>
+            <Button size="sm" variant="outline" className="md:h-7 gap-1 md:px-2 md:text-xs" onClick={() => (csv.path ? download(csv.path, csv.filename) : saveCsv(rows, csv.filename))}>
               <Download className="!size-3.5" /> CSV
             </Button>
           )}

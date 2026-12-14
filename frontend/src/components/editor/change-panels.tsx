@@ -104,8 +104,8 @@ export function ChangeList({
                 )}
                 {!readOnly && onDecide && c.status === "pending" && (
                   <div className="mt-1.5 flex gap-1">
-                    <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={(e) => { e.stopPropagation(); onDecide(c, "approved"); }}><Check className="!size-3" /> Approve</Button>
-                    <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={(e) => { e.stopPropagation(); onDecide(c, "rejected"); }}><X className="!size-3" /> Reject</Button>
+                    <Button size="sm" variant="outline" className="md:h-6 md:px-2 md:text-[11px]" onClick={(e) => { e.stopPropagation(); onDecide(c, "approved"); }}><Check className="!size-3" /> Approve</Button>
+                    <Button size="sm" variant="ghost" className="md:h-6 md:px-2 md:text-[11px]" onClick={(e) => { e.stopPropagation(); onDecide(c, "rejected"); }}><X className="!size-3" /> Reject</Button>
                   </div>
                 )}
               </li>
@@ -256,7 +256,7 @@ export function ChangeDetail({
               {!isGraphic(change) && (<>
               <div className="space-y-1">
                 <Label className="text-xs">Alignment</Label>
-                <NativeSelect className="h-8 text-xs" value={change.align} onChange={(e) => run(() => ia.update(change.id, { align: e.target.value as Change["align"] }))}>
+                <NativeSelect className="md:h-8 md:text-xs" value={change.align} onChange={(e) => run(() => ia.update(change.id, { align: e.target.value as Change["align"] }))}>
                   <option value="auto">Automatic</option>
                   <option value="left">Left</option>
                   <option value="right">Right</option>
@@ -265,7 +265,7 @@ export function ChangeDetail({
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Method</Label>
-                <NativeSelect className="h-8 text-xs" value={change.mode} onChange={(e) => run(() => ia.update(change.id, { mode: e.target.value as Change["mode"] }))}>
+                <NativeSelect className="md:h-8 md:text-xs" value={change.mode} onChange={(e) => run(() => ia.update(change.id, { mode: e.target.value as Change["mode"] }))}>
                   <option value="auto">Automatic</option>
                   <option value="native">Native replacement</option>
                   <option value="overlay">Overlay</option>

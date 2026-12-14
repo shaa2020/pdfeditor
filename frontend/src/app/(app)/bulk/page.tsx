@@ -70,7 +70,7 @@ export default function BulkListPage() {
                 <TBody>
                   {data.items.map((j) => (
                     <TR key={j.id} className="cursor-pointer" onClick={() => router.push(`/bulk/${j.id}`)}>
-                      <TD className="font-medium"><Link href={`/bulk/${j.id}`} className="hover:text-primary">{j.name}</Link></TD>
+                      <TD className="font-medium"><Link href={`/bulk/${j.id}`} className="tap hover:text-primary">{j.name}</Link></TD>
                       <TD data-label="Company">{j.company?.name ?? <span className="text-muted-foreground">Mixed</span>}</TD>
                       <TD data-label="Documents" className="tabular-nums">{j.counts.total}</TD>
                       <TD data-label="Processed" className="w-40 max-md:w-auto">

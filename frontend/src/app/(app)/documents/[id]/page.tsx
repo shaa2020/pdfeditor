@@ -73,7 +73,7 @@ export default function DocumentDetailPage() {
         title={doc.filename}
         description={
           <span className="flex flex-wrap items-center gap-2">
-            {doc.company ? <Link className="hover:text-foreground" href={`/companies/${doc.company.id}`}>{doc.company.name}</Link> : "Unassigned"}
+            {doc.company ? <Link className="tap hover:text-foreground" href={`/companies/${doc.company.id}`}>{doc.company.name}</Link> : "Unassigned"}
             <span aria-hidden className="h-1 w-1 rounded-full bg-border" /> {CATEGORY_LABELS[doc.category]}
             <span aria-hidden className="h-1 w-1 rounded-full bg-border" /> {doc.page_count} {doc.page_count === 1 ? "page" : "pages"}, {formatBytes(doc.file_size)}
             <StatusBadge status={doc.status} />
@@ -92,7 +92,7 @@ export default function DocumentDetailPage() {
           </>
         }
       >
-        <Link href="/documents" className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> All documents</Link>
+        <Link href="/documents" className="tap mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> All documents</Link>
       </PageHeader>
 
       {doc.status === "analysing" && !isStaleAnalysis(doc) && (

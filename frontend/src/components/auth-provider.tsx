@@ -26,7 +26,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      setUser(await api.get<User>("/auth/me"));
+      // Always answers 200, so signed-out visitors on /login see no error in the console.
+      setUser((await api.get<{ user: User | null }>("/auth/session")).user);
     } catch {
       setUser(null);
     } finally {

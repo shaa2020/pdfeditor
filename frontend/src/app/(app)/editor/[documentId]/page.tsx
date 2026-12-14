@@ -608,7 +608,7 @@ export default function SingleEditorPage() {
   const canSelect = !locked && !compare && (split || single === "original");
   const comparable = !!(originalPdf && (savedSrc || total) && previewPdf);
   const toolBtn = (t: Tool, Icon: typeof Crop, label: string, title: string, key: string) => (
-    <Button variant={tool === t ? "default" : "ghost"} size="sm" className="h-7 gap-1.5 px-2" onClick={() => startTool(t)} title={`${title} (${key})`} aria-pressed={tool === t}>
+    <Button variant={tool === t ? "default" : "ghost"} size="sm" className="md:h-7 gap-1.5 md:px-2" onClick={() => startTool(t)} title={`${title} (${key})`} aria-pressed={tool === t}>
       <Icon /> <span className="hidden 2xl:inline">{label}</span>
     </Button>
   );
@@ -629,10 +629,10 @@ export default function SingleEditorPage() {
           <Button variant="ghost" size="icon-sm" onClick={undo} disabled={!historyLen.undo || busy} aria-label="Undo" title="Undo (Ctrl+Z)"><Undo2 /></Button>
           <Button variant="ghost" size="icon-sm" onClick={redo} disabled={!historyLen.redo || busy} aria-label="Redo" title="Redo (Ctrl+Shift+Z)"><Redo2 /></Button>
           <div className="mx-1 h-5 w-px bg-border" />
-          <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" onClick={() => setCalcOpen(true)} disabled={!ia} title="Invoice calculator: change any figure, totals follow">
+          <Button variant="ghost" size="sm" className="md:h-7 gap-1 md:px-2" onClick={() => setCalcOpen(true)} disabled={!ia} title="Invoice calculator: change any figure, totals follow">
             <Calculator /> <span className="hidden sm:inline">Calculator</span>
           </Button>
-          <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" onClick={() => { setLineAnchor(null); setAddLineOpen(true); }} disabled={!ia} title="Add a line under the table's last line; the totals follow">
+          <Button variant="ghost" size="sm" className="md:h-7 gap-1 md:px-2" onClick={() => { setLineAnchor(null); setAddLineOpen(true); }} disabled={!ia} title="Add a line under the table's last line; the totals follow">
             <ListPlus /> <span className="hidden sm:inline">Add line</span>
           </Button>
         </>
@@ -645,7 +645,7 @@ export default function SingleEditorPage() {
           {toolBtn("whiteout", Square, "White-out", "Hide part of the page", "W")}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant={tool === "image" || tool === "stamp" ? "default" : "ghost"} size="sm" className="h-7 gap-1 px-2" title="Insert an image, signature or stamp">
+              <Button variant={tool === "image" || tool === "stamp" ? "default" : "ghost"} size="sm" className="md:h-7 gap-1 md:px-2" title="Insert an image, signature or stamp">
                 <ImagePlus /> <span className="hidden 2xl:inline">Insert</span> <ChevronDown className="!size-3 opacity-60" />
               </Button>
             </DropdownMenuTrigger>
@@ -748,19 +748,19 @@ export default function SingleEditorPage() {
       {/* header */}
       <div className="mb-3 flex flex-col gap-3 lg:flex-row lg:items-center">
         <div className="min-w-0 flex-1">
-          {!focus && <Link href={`/documents/${doc.id}`} className="mb-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> Document details</Link>}
+          {!focus && <Link href={`/documents/${doc.id}`} className="tap mb-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> Document details</Link>}
           <h1 className={cn("truncate font-bold tracking-[-0.02em]", focus ? "text-lg" : "text-[22px] sm:text-[26px]")}>{doc.filename}</h1>
           <div className="mt-0.5 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             {doc.company?.name ?? "Unassigned"}, {doc.page_count} {doc.page_count === 1 ? "page" : "pages"} <StatusBadge status={doc.status} />
           </div>
         </div>
-        <div className="sticky top-14 z-10 -mx-4 flex flex-wrap items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur md:static md:mx-0 md:border-0 md:bg-transparent md:p-0">
+        <div className="sticky top-[calc(3rem+env(safe-area-inset-top))] z-10 -mx-4 flex flex-wrap items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur md:static md:mx-0 md:border-0 md:bg-transparent md:p-0">
           {/* phones and tablets: one page at a time */}
           <div className={cn("grid flex-1 rounded-xl border bg-card p-1 lg:hidden", comparable ? "grid-cols-3" : "grid-cols-2")} role="tablist" aria-label="View">
             {([["original", "Original", Eye], ["preview", savedSrc ? "Saved" : "Preview", FileSearch], ...(comparable ? [["compare", "Compare", GitCompareArrows]] : [])] as [string, string, typeof Eye][]).map(([v, label, Icon]) => {
               const active = v === "compare" ? compare : !compare && single === v;
               return (
-                <Button key={v} role="tab" aria-selected={active} size="sm" variant="ghost" className={cn("h-8 gap-1.5 px-1", active && "bg-accent text-accent-foreground")} onClick={() => { if (v === "compare") setCompare(true); else { setCompare(false); setSingle(v as "original" | "preview"); } }}>
+                <Button key={v} role="tab" aria-selected={active} size="sm" variant="ghost" className={cn("h-10 gap-1.5 px-1", active && "bg-accent text-accent-foreground")} onClick={() => { if (v === "compare") setCompare(true); else { setCompare(false); setSingle(v as "original" | "preview"); } }}>
                   <Icon /> {label}
                   {v === "preview" && total > 0 && !savedSrc && <span className="rounded-full bg-highlight px-1.5 text-[10px] font-semibold text-highlight-foreground">{total}</span>}
                 </Button>
@@ -814,7 +814,7 @@ export default function SingleEditorPage() {
       {scannedWithoutOcr && (
         <Notice variant="warning" className="mb-3">
           This PDF is scanned and has no selectable text. {doc.status === "analysing" && !isStaleAnalysis(doc) && !ocrBusy ? "OCR is running…" : (
-            <Button size="sm" variant="outline" className="ml-2 h-7" loading={ocrBusy} onClick={() => runOcr(true)}>
+            <Button size="sm" variant="outline" className="ml-2 md:h-7" loading={ocrBusy} onClick={() => runOcr(true)}>
               <ScanLine /> {ocrBusy ? (ocr!.total ? `OCR page ${Math.min(ocr!.done + 1, ocr!.total)} of ${ocr!.total}…` : "Running OCR…") : isStaleAnalysis(doc) ? "Retry OCR" : "Run OCR"}
             </Button>
           )} You can still select an area manually; replacements on scanned pages are placed as overlays.
@@ -885,7 +885,7 @@ export default function SingleEditorPage() {
               <div className="flex shrink-0 gap-1">
                 <Button size="sm" loading={busy} onClick={async () => { const it = await run(() => ia!.applyTotals()); if (it) { toast.success(`${proposals.length} updated total(s) added for review`); setTab("changes"); } }}><Calculator /> Update totals</Button>
                 <Button size="sm" variant="outline" onClick={() => setCalcOpen(true)}>Calculator</Button>
-                <Button size="icon-sm" variant="ghost" className="h-8 w-8" aria-label="Dismiss" onClick={() => setTotalsDismissed(calcKey)}><X /></Button>
+                <Button size="icon-sm" variant="ghost" className="md:h-8 md:w-8" aria-label="Dismiss" onClick={() => setTotalsDismissed(calcKey)}><X /></Button>
               </div>
             </div>
           )}
@@ -1105,7 +1105,7 @@ function TextPanel({ lines, onSelect }: { lines: TextLine[]; onSelect: (l: TextL
     <div className="space-y-2">
       <div className="relative">
         <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input className="h-8 pl-8 text-xs" placeholder="Filter text…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <Input className="pl-8 md:h-8 md:text-xs" placeholder="Filter text…" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       {!lines.length && <p className="py-6 text-center text-sm text-muted-foreground">No selectable text on this document.</p>}
       <ul className="space-y-0.5">

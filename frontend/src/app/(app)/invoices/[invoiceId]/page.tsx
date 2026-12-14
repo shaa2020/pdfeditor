@@ -172,7 +172,7 @@ function InvoiceDetailContent() {
           </CardContent></Card>}
           <Card><CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0"><CardTitle>Invoice PDF</CardTitle>
             {designs && <label className="flex items-center gap-2 text-sm text-muted-foreground">Design
-              <NativeSelect value={design} onChange={(e) => setDesign(e.target.value)} className="h-9 w-44">
+              <NativeSelect value={design} onChange={(e) => setDesign(e.target.value)} className="w-44">
                 <option value="">Business default</option>
                 {designs.map((d) => <option key={d.key} value={d.key}>{d.name}</option>)}
               </NativeSelect></label>}

@@ -75,7 +75,7 @@ export default function CompanyDetailPage() {
           </>
         }
       >
-        <Link href="/companies" className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> Companies</Link>
+        <Link href="/companies" className="tap mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> Companies</Link>
         <div className="mb-2"><CompanyLogo company={company} size={48} /></div>
       </PageHeader>
 
@@ -101,14 +101,14 @@ export default function CompanyDetailPage() {
           <Card>
             <CardHeader><CardTitle className="text-sm">Document library</CardTitle></CardHeader>
             <CardContent className="space-y-0.5 text-sm">
-              <button className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent", !folder.year && "bg-accent font-medium")} onClick={() => setFolder({ year: null, month: null })}>
+              <button className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1.5 max-md:min-h-11 hover:bg-accent", !folder.year && "bg-accent font-medium")} onClick={() => setFolder({ year: null, month: null })}>
                 <FolderOpen className="h-4 w-4 text-primary" /> All documents
                 <span className="ml-auto text-xs text-muted-foreground">{company.document_count}</span>
               </button>
               {(tree ?? []).map((y) => (
                 <div key={y.year}>
                   <button
-                    className={cn("flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 hover:bg-accent", folder.year === y.year && !folder.month && "bg-accent font-medium")}
+                    className={cn("flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 max-md:min-h-11 hover:bg-accent", folder.year === y.year && !folder.month && "bg-accent font-medium")}
                     onClick={() => {
                       const next = new Set(expanded);
                       if (next.has(y.year)) next.delete(y.year);

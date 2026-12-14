@@ -150,9 +150,59 @@
   padding-bottom: env(safe-area-inset-bottom);
 }
 
+.safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+/* Feel like a native iOS app: no grey tap flash, no double-tap zoom delay, no font
+   inflation on rotate, and no rubber-band scroll behind fixed bars. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+a, button, input, select, textarea, label, [role="button"] {
+  touch-action: manipulation;
+}
+body {
+  overscroll-behavior-y: none;
+}
+@media (max-width: 767px) {
+  /* Long-press on controls shouldn't pop the iOS text-selection callout. */
+  a, button, [role="button"], nav {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* Phones: give small text links a 44px-tall tap area without changing the layout. */
+@media (max-width: 767px) {
+  .tap {
+    padding-block: 12px;
+    margin-block: -12px;
+  }
+}
+
+/* Grid children may shrink below their content (long names, nowrap text), so nothing pushes the page wider than the phone. */
+@layer base {
+  .grid > * {
+    min-width: 0;
+  }
+}
+
+/* Touch screens (iPad included): iOS zooms into any field under 16px, so never go below it there. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"]),
+  select,
+  textarea {
+    font-size: max(16px, 1em);
   }
 }
