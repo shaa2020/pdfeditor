@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     app_name: str = "PDF & Invoice Manager"
+    # Sent by Vercel with scheduled requests; the nightly backup route refuses calls without it.
+    cron_secret: str | None = None
     environment: str = "development"
 
     # Database / queue

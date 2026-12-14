@@ -7,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import approvals, auth, companies, dashboard, documents, invoicing, jobs, templates
+from app.api.routes import approvals, auth, backups, companies, dashboard, documents, invoicing, jobs, templates
 from app.core.config import get_settings
 from app.services import ocr as ocr_service
 
@@ -64,7 +64,7 @@ async def validation_handler(request: Request, exc: RequestValidationError):
 
 
 for r in (auth.router, approvals.router, companies.router, documents.router, jobs.router, templates.router, dashboard.router,
-          invoicing.router):
+          invoicing.router, backups.router):
     app.include_router(r)
 
 
