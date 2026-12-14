@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { useFetch } from "@/hooks/use-fetch";
 import { api } from "@/lib/api";
+import { invoiceTotals, lineAmounts } from "@/lib/invoice-math";
 import type { Company } from "@/lib/types";
 
 type Customer = { id: string; company_id: string; name: string; legal_name: string | null; is_archived: boolean };
@@ -49,12 +50,8 @@ function NewInvoiceContent() {
     if (customerId && !customers?.some((x) => x.id === customerId)) setCustomerId("");
   }, [customerId, customers]);
 
-  const totals = useMemo(() => lines.reduce((acc, line) => {
-    const net = Number(line.quantity || 0) * Number(line.unit_price || 0);
-    const tax = net * Number(line.tax_rate || 0) / 100;
-    return { subtotal: acc.subtotal + net, tax: acc.tax + tax };
-  }, { subtotal: 0, tax: 0 }), [lines]);
-  const total = totals.subtotal + totals.tax;
+  const totals = useMemo(() => invoiceTotals(lines, currency), [lines, currency]);
+  const total = totals.total;
   const formatted = (n: number) => {
     try { return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(n); }
     catch { return `${n.toFixed(2)} ${currency}`; }
@@ -143,7 +140,7 @@ function NewInvoiceContent() {
                 <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">Unit price<Input type="number" min="0" step="0.0001" value={line.unit_price} onChange={(e) => updateLine(line.key, { unit_price: e.target.value })} required /></label>
                 <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">Tax %<Input type="number" min="0" max="100" step="0.0001" value={line.tax_rate} onChange={(e) => updateLine(line.key, { tax_rate: e.target.value })} required /></label>
               </div>
-              <div className="mt-3 text-right text-sm font-medium">Line total {formatted(Number(line.quantity || 0) * Number(line.unit_price || 0) * (1 + Number(line.tax_rate || 0) / 100))}</div>
+              <div className="mt-3 text-right text-sm font-medium">Line total {formatted(lineAmounts(line, currency).total)}</div>
             </div>)}
             <Button type="button" variant="ghost" size="sm" asChild><Link href={`/products${companyId ? `?company_id=${encodeURIComponent(companyId)}` : ""}`}>Manage products and services</Link></Button>
           </CardContent></Card>

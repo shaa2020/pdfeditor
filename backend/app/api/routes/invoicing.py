@@ -59,12 +59,23 @@ def _customer_snapshot(customer: InvoiceCustomer) -> dict:
             "email": customer.email, "phone": customer.phone, "tax_number": customer.tax_number}
 
 
-def _line_dict(line: InvoiceLineItem) -> dict:
+def _m(value, currency: str) -> str:
+    """Money as text with the currency's decimals (the database keeps four)."""
+    return str(round_currency(Decimal(value or 0), currency))
+
+
+def _num(value) -> str:
+    """Quantity, price or rate without trailing zeros: 3.0000 -> 3, 95.5000 -> 95.50 stays 95.5."""
+    text = f"{Decimal(value or 0):f}"
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _line_dict(line: InvoiceLineItem, currency: str) -> dict:
     return {"id": str(line.id), "product_id": str(line.product_id) if line.product_id else None,
-            "position": line.position, "description": line.description, "quantity": str(line.quantity),
-            "unit": line.unit, "unit_price": str(line.unit_price), "tax_rate": str(line.tax_rate),
-            "line_subtotal": str(line.line_subtotal), "line_tax": str(line.line_tax),
-            "line_total": str(line.line_total)}
+            "position": line.position, "description": line.description, "quantity": _num(line.quantity),
+            "unit": line.unit, "unit_price": _num(line.unit_price), "tax_rate": _num(line.tax_rate),
+            "line_subtotal": _m(line.line_subtotal, currency), "line_tax": _m(line.line_tax, currency),
+            "line_total": _m(line.line_total, currency)}
 
 
 def _display_status(invoice: Invoice, today: date | None = None) -> str:
@@ -86,15 +97,17 @@ def _invoice_dict(db: Session, invoice: Invoice) -> dict:
     company = _company(db, invoice.company_id)
     seller = invoice.seller_snapshot or _seller_snapshot(company)
     customer_data = invoice.customer_snapshot or _customer_snapshot(customer)
+    cur = invoice.currency
     return {
         "id": str(invoice.id), "company_id": str(invoice.company_id), "customer_id": str(invoice.customer_id),
         "invoice_number": invoice.invoice_number, "status": _display_status(invoice),
         "invoice_date": invoice.invoice_date, "due_date": invoice.due_date, "currency": invoice.currency,
-        "subtotal": str(invoice.subtotal), "tax_total": str(invoice.tax_total), "total": str(invoice.total),
-        "paid_total": str(invoice.paid_total), "balance_due": str(max(invoice.total - invoice.paid_total, Decimal(0))),
+        "subtotal": _m(invoice.subtotal, cur), "tax_total": _m(invoice.tax_total, cur),
+        "total": _m(invoice.total, cur), "paid_total": _m(invoice.paid_total, cur),
+        "balance_due": _m(max(invoice.total - invoice.paid_total, Decimal(0)), cur),
         "notes": invoice.notes, "terms": invoice.terms, "seller": seller, "customer": customer_data,
-        "lines": [_line_dict(row) for row in invoice.lines],
-        "payments": [{"id": str(p.id), "amount": str(p.amount), "paid_at": p.paid_at, "method": p.method,
+        "lines": [_line_dict(row, cur) for row in invoice.lines],
+        "payments": [{"id": str(p.id), "amount": _m(p.amount, cur), "paid_at": p.paid_at, "method": p.method,
                       "reference": p.reference, "note": p.note} for p in invoice.payments],
         "issued_at": invoice.issued_at, "sent_at": invoice.sent_at,
         "created_at": invoice.created_at, "updated_at": invoice.updated_at,
@@ -102,7 +115,10 @@ def _invoice_dict(db: Session, invoice: Invoice) -> dict:
 
 
 def _set_lines(db: Session, invoice: Invoice, lines) -> None:
-    invoice.lines.clear()
+    if invoice.lines:
+        # Delete the old lines first: the new ones reuse their positions (unique per invoice).
+        invoice.lines.clear()
+        db.flush()
     subtotal = Decimal("0")
     tax_total = Decimal("0")
     for pos, item in enumerate(lines):

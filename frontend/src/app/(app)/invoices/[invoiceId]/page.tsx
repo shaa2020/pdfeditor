@@ -12,7 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/misc";
 import { useFetch } from "@/hooks/use-fetch";
-import { api } from "@/lib/api";
+import { api, download } from "@/lib/api";
 
 type Payment = { id: string; amount: string; paid_at: string; method: string; reference?: string | null; note?: string | null };
 type Invoice = {
@@ -94,10 +94,7 @@ function InvoiceDetailContent() {
     if (!invoice) return;
     setActionError(null); setBusy(true);
     try {
-      const blob = await api.get<Blob>(`/invoices/${invoice.id}/pdf`);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a"); a.href = url; a.download = `${invoice.invoice_number || "draft-invoice"}.pdf`;
-      a.click(); URL.revokeObjectURL(url);
+      await download(`/invoices/${invoice.id}/pdf`, `${invoice.invoice_number || "draft-invoice"}.pdf`);
     } catch (e) { setActionError(e instanceof Error ? e.message : "Could not download PDF."); }
     finally { setBusy(false); }
   }

@@ -11,6 +11,7 @@ import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/misc";
 import { useFetch } from "@/hooks/use-fetch";
 import { api } from "@/lib/api";
+import { invoiceTotals } from "@/lib/invoice-math";
 import type { Company } from "@/lib/types";
 
 type Line = { key: string; product_id: string; description: string; quantity: string; unit: string; unit_price: string; tax_rate: string };
@@ -45,11 +46,7 @@ function EditInvoiceContent() {
     setInitialized(true);
   }, [invoice, initialized]);
 
-  const totals = useMemo(() => lines.reduce((acc, line) => {
-    const net = Number(line.quantity || 0) * Number(line.unit_price || 0);
-    const tax = net * Number(line.tax_rate || 0) / 100;
-    return { subtotal: acc.subtotal + net, tax: acc.tax + tax };
-  }, { subtotal: 0, tax: 0 }), [lines]);
+  const totals = useMemo(() => invoiceTotals(lines, currency), [lines, currency]);
   const fmt = (n: number) => { try { return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(n); } catch { return `${n.toFixed(2)} ${currency}`; } };
   function updateLine(key: string, patch: Partial<Line>) { setLines((rows) => rows.map((row) => row.key === key ? { ...row, ...patch } : row)); }
   function chooseProduct(key: string, id: string) {
@@ -104,7 +101,7 @@ function EditInvoiceContent() {
       <aside className="space-y-4 lg:sticky lg:top-4"><Card><CardHeader><CardTitle>Draft totals</CardTitle></CardHeader><CardContent className="space-y-3">
         <div className="flex justify-between text-sm"><span className="text-muted-foreground">Subtotal</span><span>{fmt(totals.subtotal)}</span></div>
         <div className="flex justify-between text-sm"><span className="text-muted-foreground">Tax</span><span>{fmt(totals.tax)}</span></div>
-        <div className="flex justify-between border-t pt-3 font-semibold"><span>Total</span><span>{fmt(totals.subtotal + totals.tax)}</span></div>
+        <div className="flex justify-between border-t pt-3 font-semibold"><span>Total</span><span>{fmt(totals.total)}</span></div>
         <Button className="w-full" type="submit" loading={busy}>Save draft</Button>
       </CardContent></Card></aside>
     </form>

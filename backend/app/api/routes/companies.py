@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_company_or_404, stream_bytes
 from app.core.database import get_db
 from app.core.security import get_current_user, require_role
-from app.models import Company, Document, User
+from app.models import Company, Document, Invoice, User
 from app.schemas import CompanyIn, CompanyOut
 from app.services import documents as doc_service
 from app.services.audit import audit
@@ -114,6 +114,11 @@ def delete_company(company_id: uuid.UUID, request: Request, confirm_name: str = 
     c = get_company_or_404(db, company_id)
     if confirm_name.strip() != c.name:
         raise HTTPException(400, "Type the company name exactly to confirm deletion.")
+    issued = db.scalar(select(func.count(Invoice.id)).where(Invoice.company_id == c.id,
+                                                            Invoice.status != "draft")) or 0
+    if issued:
+        raise HTTPException(409, f"This business has {issued} issued invoice(s), which you need to keep for your "
+                                 "records. It can't be deleted.")
     docs = db.scalars(select(Document).where(Document.company_id == c.id)).all()
     for d in docs:
         doc_service.delete_document_files(d)
