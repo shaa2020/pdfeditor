@@ -163,7 +163,7 @@ export function ChangeDetail({
       {(change.kind === "image" || change.kind === "whiteout") && (
         <p className="text-sm text-muted-foreground">
           {change.kind === "whiteout" ? "Everything inside this box is covered with the page background, and text under it is removed." : change.cover ? "The image replaces what was underneath (for example an old logo)." : "The image is placed on top of the page."}
-          {" "}Use <b>Move</b> below to nudge it.
+          {" "}Use the arrows below to move it.
         </p>
       )}
       {isAddedLine(change) && (
@@ -175,7 +175,6 @@ export function ChangeDetail({
               .map(([label, v]) => (<div key={label} className="contents"><dt className="text-muted-foreground">{label}</dt><dd className="font-medium">{v}</dd></div>))}
           </dl>
           <p className="text-xs text-muted-foreground">Written under the table&apos;s line in the same font and columns; the content below moves down. To change it, delete it and add the line again.</p>
-          {!readOnly && <MoveLine dx={change.dx || 0} dy={change.dy || 0} busy={busy} onMove={(dx, dy) => run(() => ia.update(change.id, { dx, dy }))} />}
         </div>
       )}
       {!isGraphic(change) && !isAddedLine(change) && (<>
@@ -251,8 +250,9 @@ export function ChangeDetail({
 
       {!readOnly && (
         <>
+          <MovePad title={moveTitle(change)} dx={change.dx || 0} dy={change.dy || 0} busy={busy} onMove={(dx, dy) => run(() => ia.update(change.id, { dx, dy }))} />
           {!isAddedLine(change) && <details className="rounded-lg border p-3 text-sm">
-            <summary className="cursor-pointer text-xs font-medium">{isGraphic(change) ? "Move" : "Adjust position"}</summary>
+            <summary className="cursor-pointer text-xs font-medium">{isGraphic(change) ? "Exact position" : "Alignment and exact position"}</summary>
             <div className="mt-3 grid grid-cols-2 gap-2">
               {!isGraphic(change) && (<>
               <div className="space-y-1">
@@ -273,8 +273,8 @@ export function ChangeDetail({
                 </NativeSelect>
               </div>
               </>)}
-              <NumberField label="Move right (pt)" value={change.dx} step={0.5} onCommit={(v) => run(() => ia.update(change.id, { dx: v }))} />
-              <NumberField label="Move down (pt)" value={change.dy} step={0.5} onCommit={(v) => run(() => ia.update(change.id, { dy: v }))} />
+              <NumberField label="Right (pt, minus = left)" value={change.dx} step={0.5} onCommit={(v) => run(() => ia.update(change.id, { dx: v }))} />
+              <NumberField label="Down (pt, minus = up)" value={change.dy} step={0.5} onCommit={(v) => run(() => ia.update(change.id, { dy: v }))} />
             </div>
           </details>}
           <div className="flex flex-wrap gap-2">
@@ -295,9 +295,13 @@ export function ChangeDetail({
   );
 }
 
+const moveTitle = (c: Change) =>
+  isAddedLine(c) ? "Move this line" : c.kind === "image" ? "Move this image" : c.kind === "stamp" ? "Move this stamp"
+    : c.kind === "whiteout" ? "Move this box" : "Move this text";
+
 const clampOffset = (v: number) => Math.max(-200, Math.min(200, Math.round(v * 10) / 10));
 
-function MoveLine({ dx, dy, busy, onMove }: { dx: number; dy: number; busy?: boolean; onMove: (dx: number, dy: number) => void }) {
+function MovePad({ title, dx, dy, busy, onMove }: { title: string; dx: number; dy: number; busy?: boolean; onMove: (dx: number, dy: number) => void }) {
   const [step, setStep] = useState(1);
   const nudge = (x: number, y: number) => onMove(clampOffset(dx + x * step), clampOffset(dy + y * step));
   const arrow = (label: string, Icon: typeof ArrowUp, x: number, y: number, area: string) => (
@@ -308,7 +312,7 @@ function MoveLine({ dx, dy, busy, onMove }: { dx: number; dy: number; busy?: boo
   return (
     <div className="space-y-2 rounded-lg border p-3">
       <div className="flex items-center justify-between gap-2">
-        <Label className="text-xs font-medium">Move this line</Label>
+        <Label className="text-xs font-medium">{title}</Label>
         <div className="flex rounded-md border p-0.5 text-xs" role="group" aria-label="Step size">
           {[1, 5].map((s) => (
             <button key={s} type="button" aria-pressed={step === s} onClick={() => setStep(s)}

@@ -1983,6 +1983,11 @@ def apply_changes(
 
     by_page: dict[int, list[dict[str, Any]]] = {}
     for ch in expanded:
+        if ch.get("kind") in GRAPHIC_KINDS and (ch.get("dx") or ch.get("dy")):
+            # a moved box covers (and blanks) its new place, not the old one
+            ox, oy = float(ch.get("dx") or 0), float(ch.get("dy") or 0)
+            r = ch["rect"]
+            ch = {**ch, "rect": [r[0] + ox, r[1] + oy, r[2] + ox, r[3] + oy], "dx": 0.0, "dy": 0.0}
         by_page.setdefault(int(ch["page"]), []).append(ch)
 
     for page_no, page_changes in sorted(by_page.items()):

@@ -643,3 +643,27 @@ def test_compare_reports_line_positions(client):
     added = pages[0]["added_lines"]
     assert any("Smith Retail" in a["text"] for a in added) and len(added[0]["rect"]) == 4
     assert any("Jansen Retail" in r["text"] for r in pages[0]["removed_lines"])
+
+
+def test_every_kind_of_change_can_be_moved(client):
+    _doc, base = _single(client, "move-all.pdf")
+    text = client.post(f"{base}/changes/insert-text", json={"page": 0, "x": 60, "y": 600, "text": "Movedtext"}).json()["changes"][-1]
+    white = client.post(f"{base}/changes/whiteout", json={"page": 0, "rect": [50, 700, 300, 730]}).json()["changes"][-1]
+    stamp = client.post(f"{base}/changes/stamp", json={"page": 0, "rect": [380, 600, 520, 650], "text": "paid"}).json()["changes"][-1]
+    client.post(f"{base}/changes/decide", json={"status": "approved"})
+
+    def where(word):
+        page = pymupdf.open(stream=client.get(f"{base}/preview").content, filetype="pdf")[0]
+        return [w for w in page.get_text("words") if w[4] == word], page.get_text()
+
+    (t0,), _ = where("Movedtext")
+    (s0,), text0 = where("PAID")
+    assert "Payment terms" not in text0
+    for ch in (text, white, stamp):
+        r = client.patch(f"{base}/changes/{ch['id']}", json={"dx": 20, "dy": -150})
+        assert r.status_code == 200, r.text
+    (t1,), _ = where("Movedtext")
+    (s1,), text1 = where("PAID")
+    assert abs(t1[0] - t0[0] - 20) < 1.5 and abs(t1[1] - t0[1] + 150) < 1.5
+    assert abs(s1[0] - s0[0] - 20) < 1.5 and abs(s1[1] - s0[1] + 150) < 1.5
+    assert "Payment terms" in text1  # the white-out box moved away and now blanks its new place
