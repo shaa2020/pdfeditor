@@ -246,7 +246,7 @@ export function PageCompare({
           </div>
         )}
       </div>
-      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto bg-[color-mix(in_oklab,var(--muted)_70%,var(--background))]" style={{ minHeight: `min(${minHeight}px, 72dvh)` }}>
+      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable] bg-[color-mix(in_oklab,var(--muted)_70%,var(--background))]" style={{ minHeight: `min(${minHeight}px, 72dvh)` }}>
         {(busy || !rendered) && <div className="absolute inset-0 z-10 flex items-center justify-center bg-muted/30"><Spinner className="h-6 w-6" /></div>}
         {missing && <div className="mx-4 mt-3 rounded-lg border bg-card px-3 py-2 text-xs text-muted-foreground">Page {page + 1} only exists in the {rendered!.before ? beforeLabel.toLowerCase() : afterLabel.toLowerCase()} version.</div>}
         {size && (

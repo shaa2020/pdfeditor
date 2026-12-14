@@ -361,7 +361,7 @@ export function PdfViewer({
           <button type="button" className="font-medium underline" onClick={() => setSelecting(false)}>Cancel</button>
         </div>
       )}
-      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto bg-[color-mix(in_oklab,var(--muted)_70%,var(--background))]" style={{ minHeight: fullscreen ? undefined : `min(${minHeight}px, 72dvh)` }}>
+      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable] bg-[color-mix(in_oklab,var(--muted)_70%,var(--background))]" style={{ minHeight: fullscreen ? undefined : `min(${minHeight}px, 72dvh)` }}>
         {loading && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-muted/40">
             <Spinner className="h-6 w-6" />
