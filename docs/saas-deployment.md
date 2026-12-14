@@ -33,6 +33,10 @@ Set these for **Preview and Production** in the `docuflow-api` project:
 | `SUPABASE_BUCKET` | `documents` (optional; private bucket created on first upload) |
 | `RESEND_API_KEY` | Optional; required to email invoices |
 | `EMAIL_FROM` | Optional; sender address verified with Resend |
+| `ALLOW_REGISTRATION` | `true` so anyone can sign up at `/signup`; each sign-up gets its own workspace. Leave it out (`false`) for invite-only: admins then add users under Settings → Users. |
+| `APP_URL` | The frontend's public address, e.g. `https://<web-project>.vercel.app`. Password reset emails link to it. |
+
+Password reset emails are sent with Resend, so set `RESEND_API_KEY` and `EMAIL_FROM` as well. Without them, or without `APP_URL`, "Forgot password?" still answers the same way but no email goes out; an admin can then set a new password under Settings → Users.
 
 Use a pooled PostgreSQL connection supported by Supabase. Never add database or Supabase secrets to the frontend project or any `NEXT_PUBLIC_*` variable. The function's local filesystem is temporary, so keep durable PDF storage in Supabase Storage.
 

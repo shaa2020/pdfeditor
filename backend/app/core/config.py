@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     # Transactional email (sent over HTTPS so it also works on Vercel functions).
     resend_api_key: str | None = None
     email_from: str | None = None
+    # Public address of the web app, used in password reset links, e.g. https://app.example.com
+    app_url: str | None = None
+    password_reset_ttl_minutes: int = 60
 
     @model_validator(mode="after")
     def _require_real_secret(self):

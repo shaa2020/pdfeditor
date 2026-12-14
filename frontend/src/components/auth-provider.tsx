@@ -14,6 +14,9 @@ interface AuthState {
 
 const AuthContext = createContext<AuthState | null>(null);
 const LEVEL = { viewer: 0, editor: 1, admin: 2 } as const;
+/** Pages anyone can open without signing in. */
+const PUBLIC_PATHS = ["/login", "/signup", "/forgot-password", "/reset-password"];
+const isPublic = (path: string) => PUBLIC_PATHS.some((p) => path === p || path.startsWith(`${p}/`));
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -38,14 +41,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const onExpired = () => {
       setUser(null);
-      if (!window.location.pathname.startsWith("/login")) router.replace(`/login?next=${encodeURIComponent(window.location.pathname)}`);
+      if (!isPublic(window.location.pathname)) router.replace(`/login?next=${encodeURIComponent(window.location.pathname)}`);
     };
     window.addEventListener("auth:expired", onExpired);
     return () => window.removeEventListener("auth:expired", onExpired);
   }, [router]);
 
   useEffect(() => {
-    if (!loading && !user && !pathname.startsWith("/login")) {
+    if (!loading && !user && !isPublic(pathname)) {
       router.replace(`/login?next=${encodeURIComponent(pathname)}`);
     }
   }, [loading, user, pathname, router]);

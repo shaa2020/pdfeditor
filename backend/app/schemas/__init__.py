@@ -17,17 +17,36 @@ class ORM(BaseModel):
 # ---------------------------------------------------------------- auth
 
 
+def _strong_password(v: str) -> str:
+    if not (re.search(r"[A-Za-z]", v) and re.search(r"\d", v)):
+        raise ValueError("Password must contain letters and numbers.")
+    return v
+
+
 class RegisterIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=10, max_length=128)
     full_name: str = Field(default="", max_length=255)
+    workspace_name: str = Field(default="", max_length=200)
 
     @field_validator("password")
     @classmethod
     def strong(cls, v: str) -> str:
-        if not (re.search(r"[A-Za-z]", v) and re.search(r"\d", v)):
-            raise ValueError("Password must contain letters and numbers.")
-        return v
+        return _strong_password(v)
+
+
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordIn(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    password: str = Field(min_length=10, max_length=128)
+
+    @field_validator("password")
+    @classmethod
+    def strong(cls, v: str) -> str:
+        return _strong_password(v)
 
 
 class LoginIn(BaseModel):

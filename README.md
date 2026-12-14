@@ -185,7 +185,9 @@ All settings are environment variables; see [`backend/.env.example`](backend/.en
 | `REDIS_URL` | `redis://localhost:6379/0` | Celery broker |
 | `SESSION_TTL_HOURS` | `12` | Session lifetime |
 | `COOKIE_SECURE` | `false` | Set to `true` behind HTTPS |
-| `ALLOW_REGISTRATION` | `false` | Allow self-registration after the first admin |
+| `ALLOW_REGISTRATION` | `false` | Allow sign-up at `/signup` after the first admin; each sign-up gets its own workspace |
+| `APP_URL` | — | Public address of the web app, used in password reset links |
+| `PASSWORD_RESET_TTL_MINUTES` | `60` | How long a password reset link works |
 | `CORS_ORIGINS` | `["http://localhost:3000"]` | Allowed browser origins (compose fills this from `PUBLIC_ORIGIN`) |
 | `STORAGE_BACKEND` | `local` | `local`, `s3` or `supabase` |
 | `SUPABASE_URL`, `SUPABASE_SECRET_KEY` (or `SUPABASE_SERVICE_ROLE_KEY`), `SUPABASE_BUCKET` | –, –, `documents` | Supabase Storage (private bucket) |

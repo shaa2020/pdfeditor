@@ -128,4 +128,6 @@ class RateLimiter:
 
 
 login_limiter = RateLimiter(limit=10, window_seconds=60)
+# Reset emails per address: stops someone flooding a mailbox.
+reset_email_limiter = RateLimiter(limit=3, window_seconds=900)
 
