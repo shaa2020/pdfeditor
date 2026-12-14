@@ -101,10 +101,19 @@ def effective_values(fields: list[dict[str, Any]], changes: list[dict[str, Any]]
     return out
 
 
+_CURRENCY = re.compile(r"(?i)\b(eur|euro|usd|gbp)\b|[€$£%]")
+_AMOUNT = re.compile(r"^[-+−]?\s*\d[\d.,\s']*$")
+
+
+def looks_like_amount(text: str) -> bool:
+    """An amount or number on its own ("EUR 10,00", "284.123,42", "21%"), not a date, name or reference."""
+    t = _CURRENCY.sub("", text or "").strip()
+    return bool(t) and bool(_AMOUNT.match(t)) and len(re.sub(r"\D", "", t)) <= 15
+
+
 def unmatched_notes(fields: list[dict[str, Any]], changes: list[dict[str, Any]]) -> list[str]:
     """Explain edits of numbers that don't sit on a recognised figure, so nothing can follow from them."""
     by_id = {str(f["id"]): f for f in fields}
-    has_lines = any(f.get("group") for f in fields)
     notes = []
     for c in changes or []:
         if c.get("status") == "rejected" or c.get("auto") == "totals" or c.get("kind") not in (None, "text"):
@@ -112,8 +121,8 @@ def unmatched_notes(fields: list[dict[str, Any]], changes: list[dict[str, Any]])
         if c.get("source") == "calculator":
             continue  # set in the calculator, which works out what follows from it
         new, old = c.get("new_text") or "", c.get("original_text") or ""
-        if not any(ch.isdigit() for ch in new + old):
-            continue
+        if not (looks_like_amount(old) or looks_like_amount(new)):
+            continue  # dates, names and references: nothing is calculated from them
         fid = str(c["field_id"]) if c.get("field_id") else None
         if fid in by_id:
             continue
@@ -121,15 +130,8 @@ def unmatched_notes(fields: list[dict[str, Any]], changes: list[dict[str, Any]])
                and overlaps(f["rect"], c["rect"])]
         if any(mapped_value(f["value"], old, new) not in (None, f["value"]) for f in hit):
             continue
-        where = f"“{old.strip()}” → “{new.strip()}” on page {int(c.get('page') or 0) + 1}"
-        if not has_lines:
-            notes.append(f"Your change {where} isn't on a figure DocuFlow recognised, and no line items were "
-                         "recognised on this invoice, so nothing was recalculated. Open the calculator to set the "
-                         "figures that follow from it.")
-        else:
-            notes.append(f"Your change {where} isn't on a recognised figure (quantity, price, line amount, "
-                         "subtotal, VAT or total), so nothing was recalculated. Open the calculator to set the "
-                         "figures that follow from it.")
+        # Just the change; the panel explains once why nothing followed from these.
+        notes.append(f"“{old.strip()}” → “{new.strip()}” on page {int(c.get('page') or 0) + 1}")
     return notes
 
 

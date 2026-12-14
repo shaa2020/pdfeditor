@@ -188,7 +188,18 @@ def test_explains_edits_that_are_not_on_a_recognised_figure(client):
     r = client.post(f"{base}/changes/region", json={"page": 0, "rect": rect, "new_text": "€ 2,65"})
     assert r.status_code == 200, r.text
     notes = client.get(f"{base}/calculation").json()["notes"]
-    assert len(notes) == 1 and "no line items were recognised" in notes[0] and "€ 2,65" in notes[0]
+    assert notes == ["“€ 2,40” → “€ 2,65” on page 1"]
+
+
+def test_dates_names_and_references_are_not_listed_as_unrecalculated():
+    from app.services.calculation import unmatched_notes
+
+    changes = [
+        {"kind": "text", "page": 0, "original_text": old, "new_text": new}
+        for old, new in [("2 dec 2026", "12 dec 2026"), ("Van Apple Pay *XXXX", "First Payment 98563271"),
+                         ("F-2026-0042", "F-2026-0043"), ("EUR 10,00", "EUR 63,402.69")]
+    ]
+    assert unmatched_notes([], changes) == ["“EUR 10,00” → “EUR 63,402.69” on page 1"]
 
 
 def test_pieces_and_kg_columns_with_vat_base():

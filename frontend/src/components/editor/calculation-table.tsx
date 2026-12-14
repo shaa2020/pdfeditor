@@ -1,6 +1,7 @@
 "use client";
 
-import { Calculator, Download, PenLine } from "lucide-react";
+import { useState } from "react";
+import { AlertTriangle, Calculator, ChevronDown, Download, PenLine, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { download } from "@/lib/api";
@@ -161,18 +162,43 @@ export function AuditCalculation({ details, filename }: { details: Record<string
   );
 }
 
-/** Why some figures did not follow from the edits (shown so a silent "nothing happened" never occurs). */
+/**
+ * Why some figures did not follow from the edits. Folded to one line by default so it never
+ * pushes the page down; tap to see the list, or hide it until the next edit.
+ */
 export function CalcNotes({ notes, className, onOpenCalculator }: { notes: string[]; className?: string; onOpenCalculator?: () => void }) {
-  if (!notes.length) return null;
+  const key = notes.join("\n");
+  const [hiddenKey, setHiddenKey] = useState<string | null>(null);
+  if (!notes.length || hiddenKey === key) return null;
+  const count = notes.length;
   return (
-    <div className={cn("rounded-lg border border-warning/50 bg-warning/10 px-3 py-2 text-xs", className)} role="status">
-      <p className="font-medium">Not recalculated automatically</p>
-      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
-        {notes.map((n) => <li key={n}>{n}</li>)}
-      </ul>
-      <p className="mt-1 text-muted-foreground">
-        Update these figures yourself if needed{onOpenCalculator ? <>, or <button type="button" className="font-medium text-primary underline-offset-2 hover:underline" onClick={onOpenCalculator}>open the calculator</button> to set every figure in one place</> : ""}.
-      </p>
-    </div>
+    <details className={cn("group rounded-lg border border-warning/50 bg-warning/10 text-xs", className)} role="status">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-1.5 md:min-h-0 [&::-webkit-details-marker]:hidden">
+        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" aria-hidden />
+        <span className="min-w-0 flex-1">
+          <span className="font-medium">{count} {count === 1 ? "amount" : "amounts"} not recalculated</span>
+          <span className="text-muted-foreground"> · <span className="group-open:hidden">Show</span><span className="hidden group-open:inline">Hide</span></span>
+        </span>
+        <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
+        <button
+          type="button"
+          aria-label="Dismiss"
+          title="Hide until the next change"
+          className="-mr-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground md:h-7 md:w-7"
+          onClick={(e) => { e.preventDefault(); setHiddenKey(key); }}
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </summary>
+      <div className="border-t border-warning/40 px-3 pb-2 pt-1.5">
+        <ul className="max-h-60 list-disc space-y-1 overflow-y-auto pl-4 text-muted-foreground">
+          {notes.map((n) => <li key={n}>{n}</li>)}
+        </ul>
+        <p className="mt-1.5 text-muted-foreground">
+          These amounts aren&apos;t on a figure DocuFlow recognised (quantity, price, line amount, subtotal, VAT or total), so the totals didn&apos;t follow from them.
+          Update these figures yourself if needed{onOpenCalculator ? <>, or <button type="button" className="tap font-medium text-primary underline-offset-2 hover:underline" onClick={onOpenCalculator}>open the calculator</button> to set every figure in one place</> : ""}.
+        </p>
+      </div>
+    </details>
   );
 }
