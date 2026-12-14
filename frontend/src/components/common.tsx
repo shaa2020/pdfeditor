@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { AlertCircle, AlertTriangle, CheckCircle2, Info, type LucideIcon } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, Info, X, type LucideIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -55,20 +55,94 @@ export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () =
   );
 }
 
-export function Notice({ variant = "info", children, className }: { variant?: "info" | "warning" | "error" | "success"; children: React.ReactNode; className?: string }) {
-  const styles = {
-    info: "border-primary/25 bg-primary/5 text-foreground [&>svg]:text-primary",
-    warning: "border-warning/40 bg-warning/10 text-foreground [&>svg]:text-amber-600",
-    error: "border-destructive/30 bg-destructive/5 text-foreground [&>svg]:text-destructive",
-    success: "border-success/30 bg-success/5 text-foreground [&>svg]:text-success",
-  }[variant];
-  const Icon = { info: Info, warning: AlertTriangle, error: AlertCircle, success: CheckCircle2 }[variant];
+const NOTICE_STYLES = {
+  info: "border-primary/25 bg-primary/5 text-foreground [&_svg.notice-icon]:text-primary",
+  warning: "border-warning/40 bg-warning/10 text-foreground [&_svg.notice-icon]:text-amber-600",
+  error: "border-destructive/30 bg-destructive/5 text-foreground [&_svg.notice-icon]:text-destructive",
+  success: "border-success/30 bg-success/5 text-foreground [&_svg.notice-icon]:text-success",
+};
+const NOTICE_ICONS = { info: Info, warning: AlertTriangle, error: AlertCircle, success: CheckCircle2 };
+type NoticeVariant = keyof typeof NOTICE_STYLES;
+
+function DismissButton({ onClick }: { onClick: () => void }) {
   return (
-    <div className={cn("flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-sm", styles, className)}>
-      <Icon className="mt-0.5 h-4 w-4 shrink-0" />
+    <button
+      type="button"
+      aria-label="Hide"
+      title="Hide"
+      className="-my-1.5 -mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground md:h-7 md:w-7"
+      onClick={(e) => { e.preventDefault(); e.stopPropagation(); onClick(); }}
+    >
+      <X className="h-4 w-4" />
+    </button>
+  );
+}
+
+/** A message box. `dismissible` adds a button to hide it (it comes back on the next visit). */
+export function Notice({ variant = "info", children, className, dismissible }: { variant?: NoticeVariant; children: React.ReactNode; className?: string; dismissible?: boolean }) {
+  const [hidden, setHidden] = useState(false);
+  if (hidden) return null;
+  const Icon = NOTICE_ICONS[variant];
+  return (
+    <div className={cn("flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-sm", NOTICE_STYLES[variant], className)}>
+      <Icon className="notice-icon mt-0.5 h-4 w-4 shrink-0" />
       <div className="min-w-0 flex-1">{children}</div>
+      {dismissible && <DismissButton onClick={() => setHidden(true)} />}
     </div>
   );
+}
+
+export type NoticeItem = { variant: NoticeVariant; message: React.ReactNode; key?: string };
+
+/**
+ * Several messages folded into one line ("2 to fix, 3 to check · Show"), so warnings never take
+ * over the screen. Tap to read them; the cross hides the group until the messages change.
+ */
+export function NoticeGroup({ items, className, defaultOpen = false, label }: { items: NoticeItem[]; className?: string; defaultOpen?: boolean; label?: string }) {
+  const sig = items.map((i) => i.key ?? String(i.message)).join("\n");
+  const [hiddenSig, setHiddenSig] = useState<string | null>(null);
+  if (!items.length || hiddenSig === sig) return null;
+  const errors = items.filter((i) => i.variant === "error").length;
+  const warnings = items.filter((i) => i.variant === "warning").length;
+  const worst: NoticeVariant = errors ? "error" : warnings ? "warning" : items[0].variant;
+  const Icon = NOTICE_ICONS[worst];
+  const summary = label ?? [
+    errors ? `${errors} to fix` : null,
+    warnings ? `${warnings} to check` : null,
+    items.length - errors - warnings ? `${items.length - errors - warnings} note${items.length - errors - warnings === 1 ? "" : "s"}` : null,
+  ].filter(Boolean).join(", ");
+  return (
+    <details className={cn("group rounded-lg border text-sm", NOTICE_STYLES[worst], className)} open={defaultOpen || undefined}>
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2.5 px-3 py-1.5 md:min-h-10 [&::-webkit-details-marker]:hidden">
+        <Icon className="notice-icon h-4 w-4 shrink-0" />
+        <span className="min-w-0 flex-1">
+          <span className="font-medium">{summary}</span>
+          <span className="text-muted-foreground"> · <span className="group-open:hidden">Show</span><span className="hidden group-open:inline">Hide</span></span>
+        </span>
+        <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
+        <DismissButton onClick={() => setHiddenSig(sig)} />
+      </summary>
+      <ul className="max-h-72 space-y-1.5 overflow-y-auto border-t border-current/10 px-3 pb-2.5 pt-2">
+        {items.map((i, idx) => {
+          const ItemIcon = NOTICE_ICONS[i.variant];
+          return (
+            <li key={i.key ?? idx} className={cn("flex items-start gap-2", NOTICE_STYLES[i.variant], "border-0 bg-transparent")}>
+              <ItemIcon className="notice-icon mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 flex-1">{i.message}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+}
+
+const SEVERITY_ORDER = { error: 0, warning: 1, info: 2 } as const;
+
+export function issuesToNotices(issues: ValidationIssue[]): NoticeItem[] {
+  return [...issues]
+    .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
+    .map((i, idx) => ({ variant: i.severity === "error" ? "error" : i.severity === "warning" ? "warning" : "info", message: i.message, key: `${i.code}:${i.message}:${idx}` }));
 }
 
 export function ValidationList({ issues, compact }: { issues: ValidationIssue[] | null | undefined; compact?: boolean }) {
@@ -78,16 +152,7 @@ export function ValidationList({ issues, compact }: { issues: ValidationIssue[] 
     return (
       <Notice variant="success">All invoice checks passed: required fields present, dates valid and totals consistent.</Notice>
     );
-  const order = { error: 0, warning: 1, info: 2 };
-  return (
-    <div className="flex flex-col gap-2">
-      {[...relevant].sort((a, b) => order[a.severity] - order[b.severity]).map((i, idx) => (
-        <Notice key={idx} variant={i.severity === "error" ? "error" : i.severity === "warning" ? "warning" : "info"}>
-          {i.message}
-        </Notice>
-      ))}
-    </div>
-  );
+  return <NoticeGroup items={issuesToNotices(relevant)} />;
 }
 
 export function ConfirmDialog({

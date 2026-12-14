@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Notice } from "@/components/common";
+import { Notice, NoticeGroup } from "@/components/common";
 import { cn } from "@/lib/utils";
 import { itemApi } from "./item-actions";
 import { StyleControls } from "./page-tools";
@@ -228,9 +228,9 @@ export function ChangeDetail({
       </>)}
 
       {warnings.length > 0 && (
-        <Notice variant={change.needs_review ? "warning" : "info"}>
-          <ul className="list-disc space-y-0.5 pl-4 text-xs">{warnings.map((w) => <li key={w}>{w}</li>)}</ul>
-        </Notice>
+        warnings.length === 1
+          ? <Notice dismissible variant={change.needs_review ? "warning" : "info"}><span className="text-xs">{warnings[0]}</span></Notice>
+          : <NoticeGroup className="text-xs" items={warnings.map((w) => ({ variant: change.needs_review ? "warning" as const : "info" as const, message: w, key: w }))} />
       )}
       {result && (
         <div className="rounded-lg border p-3 text-xs">

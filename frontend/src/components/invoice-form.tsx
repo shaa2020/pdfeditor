@@ -13,6 +13,12 @@ import { invoiceTotals, lineAmounts } from "@/lib/invoice-math";
 import { columnLabel, PAYMENT_LABEL, useCatalog, type InvoiceTypeDef } from "@/lib/invoicing";
 import type { Company } from "@/lib/types";
 
+const DUTCH_SPEAKING = new Set(["nl", "be", "sr", "netherlands", "the netherlands", "nederland", "belgium", "belgië", "belgie", "suriname"]);
+/** True for the Netherlands, Belgium and Suriname, and when the country isn't known. */
+function speaksDutch(country: string | null | undefined) {
+  return !country?.trim() || DUTCH_SPEAKING.has(country.trim().toLowerCase());
+}
+
 type Customer = { id: string; name: string; legal_name: string | null; country: string | null; is_business: boolean; is_archived: boolean };
 type Product = { id: string; name: string; description: string | null; unit: string; unit_price: string; tax_rate: string; currency: string };
 type PriorInvoice = { id: string; invoice_number: string | null; invoice_type: string; status: string; invoice_date: string; total: string; currency: string; type?: { en: string } };
@@ -107,9 +113,12 @@ export function InvoiceForm({ draft, onSaved }: { draft?: DraftInvoice; onSaved:
   useEffect(() => {
     if (!companyId && companies?.length) setCompanyId(companies[0].id);
   }, [companyId, companies]);
+  // New invoices: Dutch-speaking customers get the business's language, everyone abroad gets English.
   useEffect(() => {
-    if (!editing && company) setLanguage(company.invoice_language ?? "nl");
-  }, [editing, company]);
+    if (editing || !company) return;
+    const home = company.invoice_language ?? "nl";
+    setLanguage(customer && !speaksDutch(customer.country) ? "en" : home);
+  }, [editing, company, customer]);
   useEffect(() => {
     if (customerId && customers && !customers.some((x) => x.id === customerId)) setCustomerId("");
   }, [customerId, customers]);
@@ -208,7 +217,7 @@ export function InvoiceForm({ draft, onSaved }: { draft?: DraftInvoice; onSaved:
             {(itype?.treatments ?? ["standard"]).map((k) => <option key={k} value={k}>{catalog?.treatments.find((t) => t.key === k)?.en ?? k}</option>)}
           </NativeSelect>
         </Field>
-        <Field label="Invoice language" hint="The PDF is written in this language.">
+        <Field label="Invoice language" hint="Chosen from the customer’s country: Dutch at home, English abroad. Change it any time.">
           <NativeSelect value={language} onChange={(e) => setLanguage(e.target.value as "nl" | "en")}>
             <option value="nl">Dutch</option><option value="en">English</option>
           </NativeSelect>

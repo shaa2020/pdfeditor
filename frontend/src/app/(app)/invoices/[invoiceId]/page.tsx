@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, Ban, Check, Copy, Download, FileMinus, FileOutput, Mail, Pencil, Plus } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
-import { ErrorBox, Notice, PageHeader } from "@/components/common";
+import { ErrorBox, Notice, PageHeader, NoticeGroup } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -164,8 +164,10 @@ function InvoiceDetailContent() {
             {invoice.document_kind === "proforma" && <p className="text-sm text-muted-foreground sm:col-span-4">A pro forma is not an invoice: the customer can&apos;t reclaim VAT on it and it is not booked as revenue. Convert it into an invoice once the deal is final.</p>}
           </CardContent></Card>
           {invoice.status === "draft" && checks && <Card><CardHeader><CardTitle>Checks before issuing</CardTitle></CardHeader><CardContent className="space-y-2">
-            {checks.errors.map((f) => <Notice key={f.code + f.message} variant="error">{f.message}</Notice>)}
-            {checks.warnings.map((f) => <Notice key={f.code + f.message} variant="warning">{f.message}</Notice>)}
+            <NoticeGroup items={[
+              ...checks.errors.map((f) => ({ variant: "error" as const, message: f.message, key: f.code + f.message })),
+              ...checks.warnings.map((f) => ({ variant: "warning" as const, message: f.message, key: f.code + f.message })),
+            ]} />
             {checks.ok && !checks.warnings.length && <Notice variant="success">Everything Dutch law requires on this document is present.</Notice>}
             {checks.ok && checks.warnings.length > 0 && <p className="text-xs text-muted-foreground">Warnings don&apos;t block issuing, but check them first.</p>}
             {blocking > 0 && <p className="text-xs text-muted-foreground">Fix the {blocking === 1 ? "item" : `${blocking} items`} in red to issue. Business details are under Companies; the rest is in Edit draft.</p>}

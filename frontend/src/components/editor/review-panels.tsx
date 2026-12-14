@@ -5,7 +5,7 @@ import { CalculationTable } from "@/components/editor/calculation-table";
 import type { CalculationRow, ApprovalState, Change, ItemChecks, ValidationIssue, ViesResult } from "@/lib/types";
 import { timeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Notice } from "@/components/common";
+import { Notice, NoticeGroup, issuesToNotices } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/misc";
@@ -71,11 +71,7 @@ export function InvoiceChecks({ checks, vies, onRecheck }: { checks: ItemChecks 
       </div>
 
       {issues.filter((i) => !viesIssues.has(i.code)).length > 0 && (
-        <ul className="space-y-2">
-          {issues.filter((i) => !viesIssues.has(i.code)).map((i, idx) => (
-            <li key={idx}><Notice variant={i.severity === "error" ? "error" : i.severity === "warning" ? "warning" : "info"}>{i.message}</Notice></li>
-          ))}
-        </ul>
+        <NoticeGroup items={issuesToNotices(issues.filter((i) => !viesIssues.has(i.code)))} />
       )}
 
       <div>
@@ -199,7 +195,7 @@ export function ApprovalBanner({
   }
   if (a.status === "returned") {
     return (
-      <Notice variant="warning">
+      <Notice dismissible variant="warning">
         <span className="font-medium">{a.decided_by_name ?? "The reviewer"} sent these edits back{a.note ? ":" : "."}</span> {a.note && <q className="italic">{a.note}</q>}{" "}
         <span className="text-muted-foreground">Change what is needed, then send them again.</span>
       </Notice>
@@ -212,11 +208,11 @@ export function SendForApprovalHint({ state }: { state: ApprovalState | null }) 
   if (!state || state.waiting) return null;
   if (state.required)
     return (
-      <Notice>
+      <Notice dismissible>
         <span className="font-medium">{state.financial_ids.length} financial change{state.financial_ids.length === 1 ? " needs" : "s need"} a second approval.</span>{" "}
         Saving sends them to another editor; the PDF is saved once they approve.
       </Notice>
     );
-  if (state.paused_reason && state.financial_ids.length) return <Notice variant="info">{state.paused_reason}</Notice>;
+  if (state.paused_reason && state.financial_ids.length) return <Notice dismissible variant="info">{state.paused_reason}</Notice>;
   return null;
 }

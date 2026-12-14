@@ -812,7 +812,7 @@ export default function SingleEditorPage() {
       </div>
 
       {scannedWithoutOcr && (
-        <Notice variant="warning" className="mb-3">
+        <Notice dismissible variant="warning" className="mb-3">
           This PDF is scanned and has no selectable text. {doc.status === "analysing" && !isStaleAnalysis(doc) && !ocrBusy ? "OCR is running…" : (
             <Button size="sm" variant="outline" className="ml-2 md:h-7" loading={ocrBusy} onClick={() => runOcr(true)}>
               <ScanLine /> {ocrBusy ? (ocr!.total ? `OCR page ${Math.min(ocr!.done + 1, ocr!.total)} of ${ocr!.total}…` : "Running OCR…") : isStaleAnalysis(doc) ? "Retry OCR" : "Run OCR"}
@@ -821,7 +821,7 @@ export default function SingleEditorPage() {
         </Notice>
       )}
       {doc.ocr_done && !focus && (
-        <Notice className="mb-3">Text on this document was recognised with OCR ({doc.ocr_summary?.average_confidence}% average confidence). Check every detected value; replacements are placed as overlays.</Notice>
+        <Notice dismissible className="mb-3">Text on this document was recognised with OCR ({doc.ocr_summary?.average_confidence}% average confidence). Check every detected value; replacements are placed as overlays.</Notice>
       )}
 
       {completed && item && (
@@ -927,12 +927,12 @@ export default function SingleEditorPage() {
           <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">
             <TabsList className="m-2 mb-0 grid h-auto shrink-0 grid-cols-6 overflow-visible">
               {([["edit", "Edit", Pencil], ["fields", "Fields", ListChecks], ["text", "Text", Type], ["replace", "Replace", Replace]] as const).map(([v, label, Icon]) => (
-                <TabsTrigger key={v} value={v} className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]"><Icon className="!size-4" /> {label}</TabsTrigger>
+                <TabsTrigger key={v} value={v} className="h-auto min-w-0 flex-col gap-0.5 px-1 py-1.5 text-[11px] max-md:h-auto max-md:min-h-12 max-md:text-[11px]"><Icon className="!size-4" /> {label}</TabsTrigger>
               ))}
-              <TabsTrigger value="checks" className="relative h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]">
+              <TabsTrigger value="checks" className="relative h-auto min-w-0 flex-col gap-0.5 px-1 py-1.5 text-[11px] max-md:h-auto max-md:min-h-12 max-md:text-[11px]">
                 {checkTotals.errors || checkTotals.warnings ? <ShieldAlert className={cn("!size-4", checkTotals.errors ? "text-destructive" : "text-amber-600")} /> : <ShieldCheck className="!size-4" />} Checks
               </TabsTrigger>
-              <TabsTrigger value="changes" className="h-auto flex-col gap-0.5 px-1 py-1.5 text-[11px]">
+              <TabsTrigger value="changes" className="h-auto min-w-0 flex-col gap-0.5 px-1 py-1.5 text-[11px] max-md:h-auto max-md:min-h-12 max-md:text-[11px]">
                 <span className={cn("flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums", total ? "bg-highlight text-highlight-foreground" : "bg-foreground/10")}>{total}</span> Changes
               </TabsTrigger>
             </TabsList>
@@ -1182,8 +1182,8 @@ function FieldEditor({ field, existing, onSubmit, disabled }: { field: DetectedF
         <Label htmlFor="replacement" className="text-xs text-muted-foreground">Replacement value</Label>
         <Input id="replacement" value={value} onChange={(e) => setValue(e.target.value)} autoFocus disabled={disabled} />
       </div>
-      {financial && <Notice variant="warning">This is a financial value. When you add the change, the line amount, subtotal, VAT and total are recalculated automatically and shown in the live preview. The Changes tab shows how each figure follows.</Notice>}
-      {field.confidence < 0.7 && <Notice variant="warning">This field was detected with low confidence. Verify that the highlighted text is the correct value.</Notice>}
+      {financial && <Notice dismissible variant="warning">This is a financial value. When you add the change, the line amount, subtotal, VAT and total are recalculated automatically and shown in the live preview. The Changes tab shows how each figure follows.</Notice>}
+      {field.confidence < 0.7 && <Notice dismissible variant="warning">This field was detected with low confidence. Verify that the highlighted text is the correct value.</Notice>}
       <Button type="submit" className="w-full" loading={busy} disabled={disabled || value === field.value}>{existing ? "Update change" : "Add change"}</Button>
     </form>
   );

@@ -100,13 +100,13 @@ export default function DocumentDetailPage() {
           {doc.needs_ocr ? (ocr?.total ? `Recognising text with OCR: page ${Math.min(ocr.done + 1, ocr.total)} of ${ocr.total}…` : "Recognising text with OCR…") : "Analysing document…"} Keep this page open; it updates automatically.
         </Notice>
       )}
-      {isStaleAnalysis(doc) && <Notice variant="warning" className="mb-4">Analysis was interrupted. Click “Retry OCR” to run it again.</Notice>}
+      {isStaleAnalysis(doc) && <Notice dismissible variant="warning" className="mb-4">Analysis was interrupted. Click “Retry OCR” to run it again.</Notice>}
       {doc.error && <Notice variant="error" className="mb-4">{doc.error}</Notice>}
       {doc.needs_ocr && !doc.ocr_done && doc.status !== "analysing" && (
-        <Notice variant="warning" className="mb-4">This is a scanned document without selectable text. Run OCR to recognise text before editing.</Notice>
+        <Notice dismissible variant="warning" className="mb-4">This is a scanned document without selectable text. Run OCR to recognise text before editing.</Notice>
       )}
       {doc.ocr_summary && (
-        <Notice variant={doc.ocr_summary.quality === "good" ? "info" : "warning"} className="mb-4">
+        <Notice dismissible variant={doc.ocr_summary.quality === "good" ? "info" : "warning"} className="mb-4">
           Text was recognised with OCR (average confidence {doc.ocr_summary.average_confidence}%, {doc.ocr_summary.low_confidence_words} low-confidence words). OCR can make mistakes, so check values before editing.
         </Notice>
       )}
