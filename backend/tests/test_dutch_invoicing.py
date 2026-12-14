@@ -358,14 +358,19 @@ def test_bank_details_can_be_added_from_the_invoice(client):
     assert inv["bank"]["iban"] is None and inv["bank"]["outdated"] is False
     assert "NL91" not in _pdf_text(client, inv)
 
-    r = client.put(f"/api/invoices/{inv['id']}/bank-details", json={"iban": "NL00 FAKE 0000 0000 00"})
+    r = client.put(f"/api/invoices/{inv['id']}/bank-details", json={"iban": "NL00 FAKE 0000 0000 00",
+                                                                     "account_holder": "J. de Vries"})
     assert r.status_code == 422
-    r = client.put(f"/api/invoices/{inv['id']}/bank-details", json={"iban": "nl91 abna 0417 1643 00", "bic": "abnanl2a"})
+    r = client.put(f"/api/invoices/{inv['id']}/bank-details", json={"iban": "NL91ABNA0417164300"})
+    assert r.status_code == 422  # the account holder is required
+    r = client.put(f"/api/invoices/{inv['id']}/bank-details", json={"iban": "nl91 abna 0417 1643 00", "bic": "abnanl2a",
+                                                                     "account_holder": "  J. de  Vries "})
     assert r.status_code == 200, r.text
     after = r.json()
     assert after["bank"]["iban"] == "NL91ABNA0417164300" and after["bank"]["outdated"] is False
     text = _pdf_text(client, after)
-    assert "NL91 ABNA 0417 1643 00" in text and "ABNANL2A" in text
+    assert "NL91 ABNA 0417 1643 00" in text and "ABNANL2A" in text and "J. de Vries" in text
+    assert after["bank"]["payee"] == "J. de Vries"
     assert client.get(f"/api/companies/{company['id']}").json()["iban"] == "NL91ABNA0417164300"
 
     # an older issued invoice shows it is behind, and catches up without a body

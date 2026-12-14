@@ -154,7 +154,8 @@ def invoice_ubl(invoice, *, related_number: str | None = None, credited: Decimal
         _sub(means, "cbc:PaymentID", invoice.invoice_number or "")
         account = _sub(means, "cac:PayeeFinancialAccount")
         _sub(account, "cbc:ID", iban)
-        _sub(account, "cbc:Name", seller.get("legal_name") or seller.get("name") or "")
+        payee = seller.get("account_holder") or seller.get("legal_name") or seller.get("name") or ""
+        _sub(account, "cbc:Name", payee)
         if seller.get("bic"):
             _sub(_sub(account, "cac:FinancialInstitutionBranch"), "cbc:ID", seller["bic"])
     if invoice.terms:

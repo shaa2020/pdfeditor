@@ -629,7 +629,8 @@ def _render(payload: dict[str, Any], T: Theme) -> bytes:
                    (r[2], _group_iban(seller["iban"]))]
         if seller.get("bic"):
             details.append((r[3], seller["bic"]))
-        details += [(r[4], seller.get("legal_name") or seller.get("name") or ""), (r[5], number)]
+        payee = seller.get("account_holder") or seller.get("legal_name") or seller.get("name") or ""
+        details += [(r[4], payee), (r[5], number)]
         y = _payment_panel(pages, y, details, payload.get("payment_qr") or {}, L, T)
         if payload.get("pay_url"):
             y = _pay_online_button(pages, y, payload["pay_url"], L, T)

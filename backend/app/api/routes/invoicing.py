@@ -149,7 +149,12 @@ def _seller_snapshot(company: Company) -> dict:
             "country": company.country, "email": company.email, "phone": company.phone,
             "vat_number": company.vat_number, "kvk_number": company.kvk_number, "rsin": company.rsin,
             "legal_form": company.legal_form, "website": company.website, "iban": company.iban,
-            "bic": company.bic, "payment_qr": company.payment_qr}
+            "bic": company.bic, "account_holder": company.account_holder, "payment_qr": company.payment_qr}
+
+
+def payee_name(seller: dict) -> str:
+    """Who the money goes to: the bank account holder, else the business's legal name."""
+    return (seller.get("account_holder") or seller.get("legal_name") or seller.get("name") or "").strip()
 
 
 def _customer_snapshot(customer: InvoiceCustomer) -> dict:
@@ -277,16 +282,20 @@ def _payment_qr(invoice: Invoice, company: Company, seller: dict, credited: Deci
     amount = _balance(invoice, credited)
     # An older snapshot has no BIC: use the business's, as long as the IBAN is still the same.
     bic = seller.get("bic") if "bic" in seller else (company.bic if company.iban == iban else None)
-    payload = epc_payload(name=seller.get("legal_name") or seller.get("name") or "", iban=iban, bic=bic,
+    payload = epc_payload(name=payee_name(seller), iban=iban, bic=bic,
                           amount=amount, reference=invoice.invoice_number or "")
     return {"payload": payload, "pending": False}
 
 
 def _bank_state(invoice: Invoice, company: Company, seller: dict) -> dict:
     """Which bank details the PDF shows, and whether the business's current ones differ (issued invoices keep theirs)."""
-    on_invoice = {"iban": seller.get("iban"), "bic": seller.get("bic"), "payment_qr": seller.get("payment_qr", True)}
-    current = {"iban": company.iban, "bic": company.bic, "payment_qr": company.payment_qr}
-    return {**on_invoice, "company_iban": company.iban,
+    on_invoice = {"iban": seller.get("iban"), "bic": seller.get("bic"),
+                  "account_holder": seller.get("account_holder"), "payment_qr": seller.get("payment_qr", True)}
+    current = {"iban": company.iban, "bic": company.bic, "account_holder": company.account_holder,
+               "payment_qr": company.payment_qr}
+    return {**on_invoice, "payee": payee_name(seller), "company_iban": company.iban,
+            "company_account_holder": company.account_holder,
+            "default_holder": company.legal_name or company.name,
             "outdated": bool(invoice.seller_snapshot) and on_invoice != current}
 
 
@@ -861,7 +870,16 @@ def send_invoice(invoice_id: uuid.UUID, request: Request, db: Session = Depends(
 class BankDetailsIn(BaseModel):
     iban: str = Field(min_length=15, max_length=40)
     bic: str | None = Field(None, max_length=11)
+    account_holder: str = Field(min_length=2, max_length=70)
     payment_qr: bool = True
+
+    @field_validator("account_holder")
+    @classmethod
+    def _holder(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if len(v) < 2:
+            raise ValueError("Enter the name exactly as it is on the bank account.")
+        return v
 
     @field_validator("iban")
     @classmethod
@@ -893,8 +911,10 @@ def set_bank_details(invoice_id: uuid.UUID, request: Request, body: BankDetailsI
     invoice = _load(db, invoice_id, lock=True)
     company = _company(db, invoice.company_id)
     if body is not None:
-        before = {"iban": company.iban, "bic": company.bic, "payment_qr": company.payment_qr}
+        before = {"iban": company.iban, "bic": company.bic, "account_holder": company.account_holder,
+                  "payment_qr": company.payment_qr}
         company.iban, company.bic, company.payment_qr = body.iban, body.bic, body.payment_qr
+        company.account_holder = body.account_holder
         audit(db, user, "company.updated", "company", company.id, company_id=company.id,
               summary=f"Updated bank details of {company.name}", request=request,
               details={"changed": {k: [before[k], getattr(company, k)] for k in before
@@ -905,7 +925,7 @@ def set_bank_details(invoice_id: uuid.UUID, request: Request, body: BankDetailsI
         if invoice.status in ("void", "paid", "credited", "converted"):
             raise HTTPException(409, "This invoice is closed, so its bank details stay as they were.")
         invoice.seller_snapshot = {**invoice.seller_snapshot, "iban": company.iban, "bic": company.bic,
-                                   "payment_qr": company.payment_qr}
+                                   "account_holder": company.account_holder, "payment_qr": company.payment_qr}
         audit(db, user, "invoice.bank_details_updated", "invoice", invoice.id, company_id=company.id,
               summary=f"Put the current bank details on {invoice.invoice_number}", request=request)
     db.commit()

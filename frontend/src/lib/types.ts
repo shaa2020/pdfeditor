@@ -24,6 +24,8 @@ export interface Company {
   phone: string | null;
   iban: string | null;
   bic?: string | null;
+  /** The exact name on the bank account (payee on invoices); falls back to the legal name. */
+  account_holder?: string | null;
   /** Print an EPC payment QR code on invoices (needs an IBAN, EUR only). */
   payment_qr?: boolean;
   /** Key of the invoice design, see GET /invoice-designs. */

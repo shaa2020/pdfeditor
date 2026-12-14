@@ -116,6 +116,8 @@ class Company(TimestampMixin, TenantScopedMixin, Base):
     phone: Mapped[str | None] = mapped_column(String(50))
     iban: Mapped[str | None] = mapped_column(String(40))
     bic: Mapped[str | None] = mapped_column(String(11))
+    # The exact name on the bank account; the payee on invoices and in the QR code (defaults to the legal name).
+    account_holder: Mapped[str | None] = mapped_column(String(70))
     # Print a SEPA payment QR code (IBAN, amount, invoice number) on invoices.
     payment_qr: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     invoice_template: Mapped[str] = mapped_column(String(20), default="classic", server_default="classic",

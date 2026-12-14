@@ -62,6 +62,7 @@ export function CompanyFormDialog({
         ...Object.fromEntries(FIELDS.map((f) => [f.key, (form[f.key] as string | null | undefined) || null])),
         iban: form.iban?.replace(/\s/g, "") || null,
         bic: form.bic?.replace(/\s/g, "") || null,
+        account_holder: form.account_holder?.trim() || null,
         name: form.name,
         legal_form: form.legal_form || null,
         rsin: form.rsin?.trim() || null,
@@ -143,6 +144,11 @@ export function CompanyFormDialog({
               <legend className="px-1 text-sm font-medium">Bank details</legend>
               <p className="text-xs text-muted-foreground">Printed in the payment box of every invoice, with a QR code customers can scan to pay. Without an IBAN, invoices have no payment details.</p>
               <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="c-holder">Account holder name</Label>
+                  <Input id="c-holder" autoComplete="off" maxLength={70} placeholder={form.legal_name || form.name || "Exactly as your bank shows it"} value={form.account_holder ?? ""} onChange={(e) => setForm({ ...form, account_holder: e.target.value })} />
+                  <p className="text-xs text-muted-foreground">The exact name on the bank account, as in your banking app. Printed as &quot;in the name of&quot; on invoices and in the QR code. Left empty, the legal name is used.</p>
+                </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="c-iban">IBAN</Label>
                   <Input id="c-iban" autoComplete="off" placeholder="NL91 ABNA 0417 1643 00" value={form.iban ?? ""} onChange={(e) => setForm({ ...form, iban: e.target.value.toUpperCase() })} />

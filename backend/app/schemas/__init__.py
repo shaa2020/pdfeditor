@@ -95,6 +95,7 @@ class CompanyIn(BaseModel):
     phone: str | None = Field(default=None, max_length=50)
     iban: str | None = Field(default=None, max_length=40)
     bic: str | None = Field(default=None, max_length=11)
+    account_holder: str | None = Field(default=None, max_length=70)
     payment_qr: bool = True
     invoice_template: str = Field(default="classic", max_length=20)
     reminders_enabled: bool = False
@@ -129,6 +130,11 @@ class CompanyIn(BaseModel):
             if len(v) != 9:
                 raise ValueError("RSIN must be 9 digits.")
         return v
+
+    @field_validator("account_holder")
+    @classmethod
+    def check_account_holder(cls, v: str | None) -> str | None:
+        return " ".join(v.split()) or None if v else None
 
     @field_validator("iban")
     @classmethod
@@ -192,6 +198,7 @@ class CompanyOut(ORM):
     phone: str | None
     iban: str | None
     bic: str | None = None
+    account_holder: str | None = None
     payment_qr: bool = True
     invoice_template: str = "classic"
     reminders_enabled: bool = False
