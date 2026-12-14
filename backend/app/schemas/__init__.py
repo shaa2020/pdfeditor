@@ -9,6 +9,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from app.services.invoice_themes import THEMES
+
 
 class ORM(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -94,6 +96,7 @@ class CompanyIn(BaseModel):
     iban: str | None = Field(default=None, max_length=40)
     bic: str | None = Field(default=None, max_length=11)
     payment_qr: bool = True
+    invoice_template: str = Field(default="classic", max_length=20)
     website: str | None = Field(default=None, max_length=255)
     legal_form: Literal["zzp", "eenmanszaak", "vof", "maatschap", "cv", "bv", "nv", "stichting", "vereniging",
                         "cooperatie", "foreign", "other"] | None = None
@@ -137,6 +140,13 @@ class CompanyIn(BaseModel):
             raise ValueError("IBAN is not valid.")
         return v
 
+    @field_validator("invoice_template")
+    @classmethod
+    def check_template(cls, v: str) -> str:
+        if v not in THEMES:
+            raise ValueError(f"Unknown invoice design. Choose one of: {', '.join(THEMES)}.")
+        return v
+
     @field_validator("bic")
     @classmethod
     def check_bic(cls, v: str | None) -> str | None:
@@ -170,6 +180,7 @@ class CompanyOut(ORM):
     iban: str | None
     bic: str | None = None
     payment_qr: bool = True
+    invoice_template: str = "classic"
     website: str | None
     legal_form: str | None = None
     rsin: str | None = None

@@ -22,6 +22,7 @@ from app.services.audit import audit
 from app.services.storage import get_storage
 from app.services.invoice_email import send_invoice_email
 from app.services.invoice_pdf import render_invoice_pdf
+from app.services.invoice_themes import THEMES
 from app.services.money import round_currency
 from app.services.payment_qr import epc_payload
 from app.services.nl_invoicing import compliance
@@ -231,10 +232,11 @@ def _wording(invoice: Invoice) -> dict:
     return {"nl": lines_nl, "en": lines_en}
 
 
-def _render_pdf(db: Session, invoice: Invoice) -> bytes:
-    """The invoice PDF, with the business's logo when it has one."""
+def _render_pdf(db: Session, invoice: Invoice, template: str | None = None) -> bytes:
+    """The invoice PDF in the business's chosen design (or template, to preview another), with its logo."""
     data = _invoice_dict(db, invoice)
     company = _company(db, invoice.company_id)
+    data["template"] = template if template in THEMES else company.invoice_template
     if company.logo_key:
         try:
             data["logo"] = get_storage().read(company.logo_key)
@@ -433,6 +435,14 @@ def _findings(db: Session, invoice: Invoice):
 @router.get("/api/invoice-types")
 def invoice_types(_: User = Depends(get_current_user)):
     return nl_types.catalog()
+
+
+@router.get("/api/invoice-designs")
+def invoice_designs(_: User = Depends(get_current_user)):
+    """The invoice designs a business can choose from, in display order."""
+    hexed = lambda c: "#" + "".join(f"{round(x * 255):02x}" for x in c)  # noqa: E731
+    return [{"key": t.key, "name": t.name, "description": t.description, "accent": hexed(t.accent)}
+            for t in THEMES.values()]
 
 
 @router.get("/api/invoices")
@@ -793,9 +803,12 @@ def void_invoice(invoice_id: uuid.UUID, request: Request, db: Session = Depends(
 
 
 @router.get("/api/invoices/{invoice_id}/pdf")
-def invoice_pdf(invoice_id: uuid.UUID, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def invoice_pdf(invoice_id: uuid.UUID, template: str | None = None, inline: bool = False,
+                db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """The invoice PDF; template previews it in another design, inline opens it in the browser."""
     invoice = _load(db, invoice_id)
-    data = _render_pdf(db, invoice)
+    data = _render_pdf(db, invoice, template)
     filename = f"{invoice.invoice_number or 'draft-invoice'}.pdf"
+    disposition = "inline" if inline else "attachment"
     return Response(data, media_type="application/pdf", headers={
-        "Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "private, no-store"})
+        "Content-Disposition": f'{disposition}; filename="{filename}"', "Cache-Control": "private, no-store"})

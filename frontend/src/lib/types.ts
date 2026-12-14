@@ -26,6 +26,8 @@ export interface Company {
   bic?: string | null;
   /** Print an EPC payment QR code on invoices (needs an IBAN, EUR only). */
   payment_qr?: boolean;
+  /** Key of the invoice design, see GET /invoice-designs. */
+  invoice_template?: string;
   website: string | null;
   has_logo: boolean;
   legal_form?: string | null;

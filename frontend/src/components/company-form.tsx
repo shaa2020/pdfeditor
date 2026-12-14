@@ -9,6 +9,7 @@ import { Input, NativeSelect } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ErrorBox } from "@/components/common";
 import { useCatalog } from "@/lib/invoicing";
+import { InvoiceDesignPicker } from "@/components/invoice-design-picker";
 
 // Legal entities have an RSIN (the backend warns when it is missing for these).
 const LEGAL_ENTITIES = new Set(["bv", "nv", "stichting", "vereniging", "cooperatie"]);
@@ -66,6 +67,7 @@ export function CompanyFormDialog({
         rsin: form.rsin?.trim() || null,
         kor_enabled: !!form.kor_enabled,
         payment_qr: form.payment_qr !== false,
+        invoice_template: form.invoice_template ?? "classic",
         invoice_language: form.invoice_language ?? "nl",
       };
       let saved = company
@@ -145,6 +147,11 @@ export function CompanyFormDialog({
               <Input id="c-logo" type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(e) => setLogo(e.target.files?.[0] ?? null)} />
               <p className="text-xs text-muted-foreground">PNG, JPEG, GIF or WebP, max 2 MB.</p>
             </div>
+            <fieldset className="space-y-2 sm:col-span-2">
+              <legend className="text-sm font-medium">Invoice design</legend>
+              <p className="text-xs text-muted-foreground">How this business&apos;s invoice PDFs look. Only the look changes: every design carries the same details, VAT breakdown and payment QR code. Your logo replaces the sample name.</p>
+              <InvoiceDesignPicker value={form.invoice_template ?? "classic"} onChange={(key) => setForm({ ...form, invoice_template: key })} />
+            </fieldset>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>

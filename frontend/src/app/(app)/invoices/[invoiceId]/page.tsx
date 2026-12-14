@@ -13,7 +13,7 @@ import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/misc";
 import { useFetch } from "@/hooks/use-fetch";
 import { api, ApiError, download } from "@/lib/api";
-import { KIND_LABEL, PAYMENT_LABEL, type ComplianceResult } from "@/lib/invoicing";
+import { KIND_LABEL, PAYMENT_LABEL, useInvoiceDesigns, type ComplianceResult } from "@/lib/invoicing";
 
 type Payment = { id: string; amount: string; paid_at: string; method: string; reference?: string | null; note?: string | null };
 type Invoice = {
@@ -54,6 +54,10 @@ function InvoiceDetailContent() {
   const invoiceId = params.invoiceId;
   const { data: invoice, error, loading, reload } = useFetch<Invoice>(invoiceId ? `/invoices/${invoiceId}` : null);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  // "" shows the business's own design; any other key previews (and downloads) the invoice in that design.
+  const [design, setDesign] = useState("");
+  const { designs } = useInvoiceDesigns();
+  const designQuery = design ? `?template=${encodeURIComponent(design)}` : "";
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -74,13 +78,13 @@ function InvoiceDetailContent() {
   useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
-    if (invoiceId) api.get<Blob>(`/invoices/${invoiceId}/pdf`).then((blob) => {
+    if (invoiceId) api.get<Blob>(`/invoices/${invoiceId}/pdf${designQuery}`).then((blob) => {
       objectUrl = URL.createObjectURL(blob);
       if (active) setPdfUrl(objectUrl);
       else URL.revokeObjectURL(objectUrl);
     }).catch((e) => active && setPdfError(e instanceof Error ? e.message : "Could not load invoice preview."));
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [invoiceId, invoice?.updated_at]);
+  }, [invoiceId, invoice?.updated_at, designQuery]);
 
   useEffect(() => {
     if (invoice?.balance_due) setPaymentAmount(invoice.balance_due);
@@ -114,7 +118,7 @@ function InvoiceDetailContent() {
     if (!invoice) return;
     setActionError(null); setBusy(true);
     try {
-      await download(`/invoices/${invoice.id}/pdf`, `${invoice.invoice_number || "draft-invoice"}.pdf`);
+      await download(`/invoices/${invoice.id}/pdf${designQuery}`, `${invoice.invoice_number || "draft-invoice"}.pdf`);
     } catch (e) { setActionError(e instanceof Error ? e.message : "Could not download PDF."); }
     finally { setBusy(false); }
   }
@@ -166,7 +170,14 @@ function InvoiceDetailContent() {
             {checks.ok && checks.warnings.length > 0 && <p className="text-xs text-muted-foreground">Warnings don&apos;t block issuing, but check them first.</p>}
             {blocking > 0 && <p className="text-xs text-muted-foreground">Fix the {blocking === 1 ? "item" : `${blocking} items`} in red to issue. Business details are under Companies; the rest is in Edit draft.</p>}
           </CardContent></Card>}
-          <Card><CardHeader><CardTitle>Invoice PDF</CardTitle></CardHeader><CardContent>
+          <Card><CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0"><CardTitle>Invoice PDF</CardTitle>
+            {designs && <label className="flex items-center gap-2 text-sm text-muted-foreground">Design
+              <NativeSelect value={design} onChange={(e) => setDesign(e.target.value)} className="h-9 w-44">
+                <option value="">Business default</option>
+                {designs.map((d) => <option key={d.key} value={d.key}>{d.name}</option>)}
+              </NativeSelect></label>}
+          </CardHeader><CardContent className="space-y-2">
+            {design && <p className="text-xs text-muted-foreground">Previewing another design: Download PDF uses it too. Emails use the design chosen for the business under Companies.</p>}
             {pdfUrl ? <iframe title="Invoice PDF preview" src={pdfUrl} className="h-[720px] w-full rounded-lg border bg-white" /> : <div className="flex h-56 items-center justify-center rounded-lg border bg-muted/30 text-sm text-muted-foreground">{pdfError || "Preparing preview…"}</div>}
           </CardContent></Card>
         </div>

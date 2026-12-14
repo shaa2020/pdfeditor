@@ -65,3 +65,20 @@ export const KIND_LABEL: Record<string, string> = {
 export const PAYMENT_LABEL: Record<string, string> = {
   bank_transfer: "Bank transfer", cash: "Cash", card: "Card / PIN", other: "Other",
 };
+
+export interface InvoiceDesign { key: string; name: string; description: string; accent: string }
+
+let designsPromise: Promise<InvoiceDesign[]> | null = null;
+
+/** The invoice designs a business can choose from, fetched once per page load. */
+export function useInvoiceDesigns() {
+  const [designs, setDesigns] = useState<InvoiceDesign[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    designsPromise ??= api.get<InvoiceDesign[]>("/invoice-designs").catch((e) => { designsPromise = null; throw e; });
+    designsPromise.then((d) => active && setDesigns(d)).catch((e) => active && setError(e instanceof Error ? e.message : "Could not load invoice designs."));
+    return () => { active = false; };
+  }, []);
+  return { designs, error };
+}

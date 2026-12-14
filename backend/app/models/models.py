@@ -118,6 +118,8 @@ class Company(TimestampMixin, TenantScopedMixin, Base):
     bic: Mapped[str | None] = mapped_column(String(11))
     # Print a SEPA payment QR code (IBAN, amount, invoice number) on invoices.
     payment_qr: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    invoice_template: Mapped[str] = mapped_column(String(20), default="classic", server_default="classic",
+                                                  nullable=False)
     website: Mapped[str | None] = mapped_column(String(255))
     legal_form: Mapped[str | None] = mapped_column(String(30))
     rsin: Mapped[str | None] = mapped_column(String(20))
