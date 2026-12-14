@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Calculator, Check, CheckCheck, Eraser, Image as ImageIcon, ListPlus, RotateCcw, Stamp, Square, Trash2, Type, UserCheck, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Calculator, Check, CheckCheck, Eraser, Image as ImageIcon, ListPlus, RotateCcw, Stamp, Square, Trash2, Type, UserCheck, X } from "lucide-react";
 import type { Change, ChangeResult, JobItem, StampColor, StyleOverride } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -175,6 +175,7 @@ export function ChangeDetail({
               .map(([label, v]) => (<div key={label} className="contents"><dt className="text-muted-foreground">{label}</dt><dd className="font-medium">{v}</dd></div>))}
           </dl>
           <p className="text-xs text-muted-foreground">Written under the table&apos;s line in the same font and columns; the content below moves down. To change it, delete it and add the line again.</p>
+          {!readOnly && <MoveLine dx={change.dx || 0} dy={change.dy || 0} busy={busy} onMove={(dx, dy) => run(() => ia.update(change.id, { dx, dy }))} />}
         </div>
       )}
       {!isGraphic(change) && !isAddedLine(change) && (<>
@@ -290,6 +291,54 @@ export function ChangeDetail({
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+const clampOffset = (v: number) => Math.max(-200, Math.min(200, Math.round(v * 10) / 10));
+
+function MoveLine({ dx, dy, busy, onMove }: { dx: number; dy: number; busy?: boolean; onMove: (dx: number, dy: number) => void }) {
+  const [step, setStep] = useState(1);
+  const nudge = (x: number, y: number) => onMove(clampOffset(dx + x * step), clampOffset(dy + y * step));
+  const arrow = (label: string, Icon: typeof ArrowUp, x: number, y: number, area: string) => (
+    <Button type="button" size="icon" variant="outline" className={cn("size-10", area)} aria-label={label} title={label} disabled={busy} onClick={() => nudge(x, y)}>
+      <Icon />
+    </Button>
+  );
+  return (
+    <div className="space-y-2 rounded-lg border p-3">
+      <div className="flex items-center justify-between gap-2">
+        <Label className="text-xs font-medium">Move this line</Label>
+        <div className="flex rounded-md border p-0.5 text-xs" role="group" aria-label="Step size">
+          {[1, 5].map((s) => (
+            <button key={s} type="button" aria-pressed={step === s} onClick={() => setStep(s)}
+              className={cn("rounded px-2 py-1", step === s ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>
+              {s} pt
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="flex items-center gap-4">
+        <div className="grid grid-cols-3 grid-rows-3 gap-1">
+          {arrow("Move up", ArrowUp, 0, -1, "col-start-2 row-start-1")}
+          {arrow("Move left", ArrowLeft, -1, 0, "col-start-1 row-start-2")}
+          {arrow("Move right", ArrowRight, 1, 0, "col-start-3 row-start-2")}
+          {arrow("Move down", ArrowDown, 0, 1, "col-start-2 row-start-3")}
+        </div>
+        <div className="space-y-2 text-xs text-muted-foreground">
+          <div>
+            {dx === 0 && dy === 0 ? "In its original place." : (
+              <>
+                {dx !== 0 && <div>{Math.abs(dx)} pt {dx > 0 ? "right" : "left"}</div>}
+                {dy !== 0 && <div>{Math.abs(dy)} pt {dy > 0 ? "down" : "up"}</div>}
+              </>
+            )}
+          </div>
+          {(dx !== 0 || dy !== 0) && (
+            <Button type="button" size="sm" variant="ghost" className="-ml-2 h-7" disabled={busy} onClick={() => onMove(0, 0)}><RotateCcw /> Reset</Button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

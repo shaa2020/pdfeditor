@@ -231,3 +231,19 @@ def test_no_room_for_a_line_is_not_saved_silently(client):
         assert r.status_code == 422 and "new line could not be added" in r.text
     finally:
         client.put("/api/approvals/settings", json={"enabled": True})
+
+
+def test_added_line_can_be_moved(client):
+    _doc, _job_, base = _job(client, make_pieces_and_kg_invoice(), "addline-move.pdf")
+    r = client.post(f"{base}/lines", json={"description": "Extra kip", "quantity": "10", "unit_price": "5"})
+    line = next(c for c in r.json()["changes"] if c["kind"] == "add_line")
+    pdf = _preview(client, base)
+    before = _words(pdf, "Extra")[0]
+
+    r = client.patch(f"{base}/changes/{line['id']}", json={"dx": 12, "dy": -3})
+    assert r.status_code == 200, r.text
+    moved = next(c for c in r.json()["changes"] if c["id"] == line["id"])
+    assert moved["dx"] == 12 and moved["dy"] == -3
+    after = _words(client.get(f"{base}/preview").content, "Extra")[0]
+    assert abs(after[0] - before[0] - 12) < 1.5
+    assert abs(after[1] - before[1] + 3) < 1.5

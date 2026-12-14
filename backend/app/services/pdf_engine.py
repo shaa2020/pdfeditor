@@ -2131,6 +2131,9 @@ def _apply_added_lines(doc: pymupdf.Document, lines: list[dict[str, Any]], resol
                 moved.append((page_no, strip.y0, strip.y1, shift))
         for idx, ch in enumerate(group):
             dy = pitch * (idx + 1)
+            # the user can nudge an added line: dx moves it right, dy moves it down (in points)
+            ox = float(ch.get("dx") or 0)
+            dy += float(ch.get("dy") or 0)
             inserts = []
             for n, cell in enumerate(ch.get("cells") or []):
                 if not str(cell.get("text", "")).strip():
@@ -2138,10 +2141,10 @@ def _apply_added_lines(doc: pymupdf.Document, lines: list[dict[str, Any]], resol
                 r = cell["rect"]
                 inserts.append({
                     "id": f"{ch['id']}-{n}", "kind": "text", "page": page_no, "insert_only": True,
-                    "rect": [r[0], r[1] + dy, r[2], r[3] + dy], "new_text": cell["text"], "original_text": "",
-                    "origin": [cell["origin"][0], cell["origin"][1] + dy], "style": cell["style"],
-                    "align": cell.get("align") or "left", "min_x": cell.get("min_x", r[0] - 50),
-                    "max_x": cell.get("max_x", r[2] + 50), "hscale": 1.0,
+                    "rect": [r[0] + ox, r[1] + dy, r[2] + ox, r[3] + dy], "new_text": cell["text"], "original_text": "",
+                    "origin": [cell["origin"][0] + ox, cell["origin"][1] + dy], "style": cell["style"],
+                    "align": cell.get("align") or "left", "min_x": cell.get("min_x", r[0] - 50) + ox,
+                    "max_x": cell.get("max_x", r[2] + 50) + ox, "hscale": 1.0,
                 })
             sub = _apply_page(doc, page_no, inserts, resolver, False, min_font_scale) if inserts else {}
             failed = [r for r in sub.values() if not r.applied]
