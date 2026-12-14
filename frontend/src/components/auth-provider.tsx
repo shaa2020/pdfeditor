@@ -15,7 +15,7 @@ interface AuthState {
 const AuthContext = createContext<AuthState | null>(null);
 const LEVEL = { viewer: 0, editor: 1, admin: 2 } as const;
 /** Pages anyone can open without signing in. */
-const PUBLIC_PATHS = ["/login", "/signup", "/forgot-password", "/reset-password"];
+const PUBLIC_PATHS = ["/login", "/signup", "/forgot-password", "/reset-password", "/pay"];
 const isPublic = (path: string) => PUBLIC_PATHS.some((p) => path === p || path.startsWith(`${p}/`));
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {

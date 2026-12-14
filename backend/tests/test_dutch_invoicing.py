@@ -54,7 +54,7 @@ def _pdf_text(client, inv):
 
 def test_catalog_has_every_type_and_says_which_are_planned(client):
     cat = client.get("/api/invoice-types").json()
-    assert len(cat["types"]) == 48
+    assert len(cat["types"]) == 49
     planned = {t["key"] for t in cat["types"] if not t["available"]}
     assert planned == {"purchase", "self_billing", "reminder", "demand", "interest_notice", "import", "foreign_vat",
                        "oss", "commercial"}
@@ -330,3 +330,22 @@ def test_legacy_rates_are_kept_and_flagged(client):
     assert inv["lines"][0]["vat_code"] == "custom" and inv["tax_total"] == "19.00"
     assert "line_rate" in _issue(client, inv, ok=False)
     assert Decimal(inv["total"]) == Decimal("119.00")
+
+
+def test_quote_is_numbered_separately_and_converts_to_an_invoice(client):
+    company = _company(client, "Offerte Nummering BV")
+    customer = _customer(client, company)
+    quote = _invoice(client, company, customer, invoice_type="quote")
+    assert quote["document_kind"] == "quote"
+    issued = _issue(client, quote)
+    assert issued["invoice_number"].startswith("OFF-") and issued["status"] == "issued"
+    assert "geldig tot" in _pdf_text(client, issued)
+    r = client.post(f"/api/invoices/{issued['id']}/payments", json={"amount": "1", "paid_at": "2026-01-01T00:00:00"})
+    assert r.status_code == 409  # no payments on a quote
+    r = client.post(f"/api/invoices/{issued['id']}/quote-decision", json={"decision": "accepted"})
+    assert r.status_code == 200 and r.json()["status"] == "accepted"
+    r = client.post(f"/api/invoices/{issued['id']}/duplicate", json={"invoice_type": "sales"})
+    assert r.status_code == 201 and r.json()["document_kind"] == "invoice" and r.json()["status"] == "draft"
+    assert client.get(f"/api/invoices/{issued['id']}").json()["status"] == "converted"
+    summary = client.get("/api/invoices/summary", params={"company_id": company["id"]}).json()
+    assert summary["counts"]["quotes_open"] == 0

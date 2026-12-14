@@ -63,13 +63,13 @@ function Field({ label, hint, children, className }: { label: string; hint?: Rea
     {hint && <span id={`${id}-hint`} className="text-xs font-normal leading-relaxed text-muted-foreground">{hint}</span>}</div>;
 }
 
-export function InvoiceForm({ draft, onSaved }: { draft?: DraftInvoice; onSaved: (id: string) => void }) {
+export function InvoiceForm({ draft, onSaved, initialType }: { draft?: DraftInvoice; onSaved: (id: string) => void; initialType?: string }) {
   const editing = !!draft;
   const { catalog, error: catalogError } = useCatalog();
   const { data: companies } = useFetch<Company[]>("/companies");
   const [companyId, setCompanyId] = useState(draft?.company_id ?? "");
   const [customerId, setCustomerId] = useState(draft?.customer_id ?? "");
-  const [typeKey, setTypeKey] = useState(draft?.invoice_type ?? "sales");
+  const [typeKey, setTypeKey] = useState(draft?.invoice_type ?? initialType ?? "sales");
   const [treatment, setTreatment] = useState(draft?.vat_treatment ?? "standard");
   const [vatBasis, setVatBasis] = useState(draft?.vat_basis ?? "");
   const [vatNote, setVatNote] = useState(draft?.vat_note ?? "");
@@ -255,7 +255,7 @@ export function InvoiceForm({ draft, onSaved }: { draft?: DraftInvoice; onSaved:
           </NativeSelect>
         </Field>
         <Field label="Invoice date"><Input type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} required /></Field>
-        <Field label={isCredit ? "Settle by" : "Due date"}><Input type="date" min={invoiceDate} value={dueDate} onChange={(e) => setDueDate(e.target.value)} required /></Field>
+        <Field label={isCredit ? "Settle by" : itype?.kind === "quote" ? "Valid until" : "Due date"}><Input type="date" min={invoiceDate} value={dueDate} onChange={(e) => setDueDate(e.target.value)} required /></Field>
         {!requires.has("period") && <Field label={requires.has("supply_date") || requires.has("supply_date_or_period") ? "Delivery date (required)" : "Delivery date"}
           hint={requires.has("supply_date_or_period") ? "Or fill in a period below." : "When the goods or services were supplied, if not the invoice date."}>
           <Input type="date" value={supplyDate} onChange={(e) => setSupplyDate(e.target.value)} required={requires.has("supply_date")} />

@@ -120,6 +120,12 @@ class Company(TimestampMixin, TenantScopedMixin, Base):
     payment_qr: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     invoice_template: Mapped[str] = mapped_column(String(20), default="classic", server_default="classic",
                                                   nullable=False)
+    # Online payments through the business's own Mollie account; the key is stored encrypted (app.core.crypto).
+    mollie_key_enc: Mapped[str | None] = mapped_column(Text)
+    # Automatic payment reminders: days after the due date, e.g. "7,14,30".
+    reminders_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    reminder_days: Mapped[str] = mapped_column(String(40), default="7,14,30", server_default="7,14,30",
+                                               nullable=False)
     website: Mapped[str | None] = mapped_column(String(255))
     legal_form: Mapped[str | None] = mapped_column(String(30))
     rsin: Mapped[str | None] = mapped_column(String(20))

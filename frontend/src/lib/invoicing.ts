@@ -9,7 +9,7 @@ export interface InvoiceTypeDef {
   nl: string;
   en: string;
   group: string;
-  kind: "invoice" | "credit_note" | "debit_note" | "proforma";
+  kind: "invoice" | "credit_note" | "debit_note" | "proforma" | "quote";
   treatments: string[];
   default_treatment: string;
   requires: string[];
@@ -59,11 +59,11 @@ export function useCatalog() {
 export const columnLabel = (pair: string | undefined, fallback: string) => pair?.split("|")[1] || fallback;
 
 export const KIND_LABEL: Record<string, string> = {
-  invoice: "Invoice", credit_note: "Credit note", debit_note: "Debit note", proforma: "Pro forma",
+  invoice: "Invoice", credit_note: "Credit note", debit_note: "Debit note", proforma: "Pro forma", quote: "Quote",
 };
 
 export const PAYMENT_LABEL: Record<string, string> = {
-  bank_transfer: "Bank transfer", cash: "Cash", card: "Card / PIN", other: "Other",
+  bank_transfer: "Bank transfer", cash: "Cash", card: "Card / PIN", ideal: "iDEAL (online)", online: "Online payment", other: "Other",
 };
 
 export interface InvoiceDesign { key: string; name: string; description: string; accent: string }

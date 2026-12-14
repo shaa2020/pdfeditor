@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Ban, Check, Copy, Download, FileMinus, FileOutput, Mail, Pencil, Plus } from "lucide-react";
+import { ArrowLeft, Ban, BellRing, Check, Copy, Download, FileCode, FileMinus, FileOutput, Mail, Pencil, Plus, Share, X } from "lucide-react";
+import { toast } from "sonner";
 import { useAuth } from "@/components/auth-provider";
 import { ErrorBox, Notice, PageHeader, NoticeGroup } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
@@ -12,7 +13,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/misc";
 import { useFetch } from "@/hooks/use-fetch";
-import { api, ApiError, download } from "@/lib/api";
+import { api, ApiError, download, shareFile } from "@/lib/api";
+import { RecurringCard } from "@/components/recurring-card";
 import { KIND_LABEL, PAYMENT_LABEL, useInvoiceDesigns, type ComplianceResult } from "@/lib/invoicing";
 
 type Payment = { id: string; amount: string; paid_at: string; method: string; reference?: string | null; note?: string | null };
@@ -20,7 +22,7 @@ type Invoice = {
   id: string; company_id: string; customer_id: string; invoice_number: string | null; status: string;
   invoice_date: string; due_date: string; currency: string; subtotal: string; tax_total: string; total: string;
   paid_total: string; balance_due: string; notes?: string | null; terms?: string | null;
-  document_kind: "invoice" | "credit_note" | "debit_note" | "proforma"; invoice_type: string;
+  document_kind: "invoice" | "credit_note" | "debit_note" | "proforma" | "quote"; invoice_type: string;
   type: { key: string; nl: string; en: string }; title: { nl: string; en: string };
   vat_treatment: string; discount_total: string; credited_total: string; tax_total_eur: string | null;
   vat_breakdown: { code: string; rate: string; base: string; vat: string }[]; wording: { nl: string[]; en: string[] }; language: "nl" | "en";
@@ -28,7 +30,8 @@ type Invoice = {
   supply_date: string | null; period_start: string | null; period_end: string | null; reference: string | null; payment_method: string | null;
   seller: Record<string, string | null>; customer: Record<string, string | null>;
   lines: { id: string; description: string; quantity: string; unit: string; unit_price: string; tax_rate: string; line_subtotal: string; line_tax: string; line_total: string }[];
-  payments: Payment[]; issued_at?: string | null; sent_at?: string | null; updated_at?: string | null;
+  payments: Payment[]; issued_at?: string | null; sent_at?: string | null; pay_url?: string | null; updated_at?: string | null;
+  reminders_sent?: number; last_reminder_at?: string | null; recurring_id?: string | null;
 };
 
 function money(value: string, currency: string) {
@@ -40,7 +43,8 @@ function dateText(value?: string | null) {
   return new Date(`${value.slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
 }
 function badgeVariant(status: string): "success" | "warning" | "destructive" | "muted" | "default" {
-  if (status === "paid") return "success";
+  if (status === "paid" || status === "accepted") return "success";
+  if (status === "declined" || status === "expired") return "muted";
   if (status === "partially_paid") return "warning";
   if (status === "overdue") return "destructive";
   if (status === "draft" || status === "void" || status === "credited" || status === "converted") return "muted";
@@ -123,6 +127,18 @@ function InvoiceDetailContent() {
     finally { setBusy(false); }
   }
 
+  async function sharePdf() {
+    if (!invoice) return;
+    setActionError(null); setBusy(true);
+    try {
+      const name = `${invoice.invoice_number || "draft-invoice"}.pdf`;
+      const kind = invoice.document_kind === "quote" ? "quote" : "invoice";
+      await shareFile(`/invoices/${invoice.id}/pdf${designQuery}`, name,
+        invoice.pay_url && kind === "invoice" ? `Pay online: ${invoice.pay_url}` : `Here is ${kind} ${invoice.invoice_number ?? ""}`.trim());
+    } catch (e) { setActionError(e instanceof Error ? e.message : "Could not share the PDF."); }
+    finally { setBusy(false); }
+  }
+
   async function createFrom(path: string, body?: unknown) {
     setActionError(null); setBusy(true);
     try {
@@ -148,9 +164,14 @@ function InvoiceDetailContent() {
         actions={<><Button variant="outline" asChild><Link href="/invoices"><ArrowLeft /> Invoices</Link></Button>
           {invoice.status === "draft" && <Button variant="outline" asChild><Link href={`/invoices/${invoice.id}/edit`}><Pencil /> Edit draft</Link></Button>}
           {invoice.document_kind === "proforma" && invoice.status === "issued" && <Button variant="outline" onClick={() => createFrom(`/invoices/${invoice.id}/duplicate`, { invoice_type: "sales" })} loading={busy}><FileOutput /> Convert to invoice</Button>}
+          {invoice.document_kind === "quote" && ["issued", "sent", "expired", "declined"].includes(invoice.status) && <Button variant="outline" onClick={() => runAction(() => api.post(`/invoices/${invoice.id}/quote-decision`, { decision: "accepted" }))} loading={busy}><Check /> Customer accepted</Button>}
+          {invoice.document_kind === "quote" && ["issued", "sent", "expired"].includes(invoice.status) && <Button variant="outline" onClick={() => runAction(() => api.post(`/invoices/${invoice.id}/quote-decision`, { decision: "declined" }))} loading={busy}><X /> Declined</Button>}
+          {invoice.document_kind === "quote" && ["issued", "sent", "accepted", "expired"].includes(invoice.status) && <Button onClick={() => createFrom(`/invoices/${invoice.id}/duplicate`, { invoice_type: "sales" })} loading={busy}><FileOutput /> Turn into invoice</Button>}
           {canCredit && <Button variant="outline" onClick={() => createFrom(`/invoices/${invoice.id}/credit-note`)} loading={busy}><FileMinus /> Create credit note</Button>}
           {invoice.document_kind !== "credit_note" && <Button variant="outline" onClick={() => createFrom(`/invoices/${invoice.id}/duplicate`, {})} loading={busy}><Copy /> Duplicate</Button>}
-          {["issued", "sent", "partially_paid"].includes(invoice.status) && <Button variant="outline" onClick={() => runAction(() => api.post(`/invoices/${invoice.id}/send`))} loading={busy}><Mail /> {invoice.sent_at ? "Resend invoice" : "Send invoice"}</Button>}
+          {["issued", "sent", "partially_paid"].includes(invoice.status) && <Button variant="outline" onClick={() => runAction(() => api.post(`/invoices/${invoice.id}/send`))} loading={busy}><Mail /> {invoice.sent_at ? "Send again" : invoice.document_kind === "quote" ? "Send quote" : "Send invoice"}</Button>}
+          <Button variant="outline" onClick={sharePdf} loading={busy}><Share /> Share</Button>
+          {issued && invoice.document_kind !== "proforma" && invoice.document_kind !== "quote" && <Button variant="outline" onClick={() => { download(`/invoices/${invoice.id}/ubl`, `${invoice.invoice_number}.xml`).catch((e) => setActionError(e instanceof Error ? e.message : "Could not export")); }}><FileCode /> E-invoice (UBL)</Button>}
           <Button onClick={downloadPdf} loading={busy}><Download /> Download PDF</Button></>} />
       {actionError && <div className="mb-4"><ErrorBox message={actionError} /></div>}
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)]">
@@ -159,8 +180,9 @@ function InvoiceDetailContent() {
             <div><p className="text-xs text-muted-foreground">Status</p><div className="mt-1"><Badge variant={badgeVariant(invoice.status)} className="capitalize">{status}</Badge></div></div>
             <div><p className="text-xs text-muted-foreground">Type</p><p className="mt-1 font-medium">{invoice.type.en}</p><p className="text-xs text-muted-foreground">{invoice.type.nl}</p></div>
             <div><p className="text-xs text-muted-foreground">Invoice date</p><p className="mt-1 font-medium">{dateText(invoice.invoice_date)}</p></div>
-            <div><p className="text-xs text-muted-foreground">{payable ? "Due date" : "Kind"}</p><p className="mt-1 font-medium">{payable ? dateText(invoice.due_date) : KIND_LABEL[invoice.document_kind]}</p></div>
+            <div><p className="text-xs text-muted-foreground">{payable ? "Due date" : invoice.document_kind === "quote" ? "Valid until" : "Kind"}</p><p className="mt-1 font-medium">{payable || invoice.document_kind === "quote" ? dateText(invoice.due_date) : KIND_LABEL[invoice.document_kind]}</p></div>
             {invoice.related_invoice && <p className="text-sm sm:col-span-4">{invoice.document_kind === "credit_note" ? "Corrects" : "Relates to"} invoice <Link className="font-medium text-primary hover:underline" href={`/invoices/${invoice.related_invoice.id}`}>{invoice.related_invoice.invoice_number}</Link> of {dateText(invoice.related_invoice.invoice_date)}.</p>}
+            {invoice.document_kind === "quote" && <p className="text-sm text-muted-foreground sm:col-span-4">A quote is valid until {dateText(invoice.due_date)}. When the customer accepts, tap “Turn into invoice”: a draft invoice is made with the same lines.</p>}
             {invoice.document_kind === "proforma" && <p className="text-sm text-muted-foreground sm:col-span-4">A pro forma is not an invoice: the customer can&apos;t reclaim VAT on it and it is not booked as revenue. Convert it into an invoice once the deal is final.</p>}
           </CardContent></Card>
           {invoice.status === "draft" && checks && <Card><CardHeader><CardTitle>Checks before issuing</CardTitle></CardHeader><CardContent className="space-y-2">
@@ -201,15 +223,32 @@ function InvoiceDetailContent() {
             {can("admin") && invoice.status !== "draft" && !["paid", "void", "credited", "converted"].includes(invoice.status) && <Button className="mt-3 w-full" variant="outline" onClick={() => { if (window.confirm("Void this invoice? The issued record will remain in history.")) void runAction(() => api.post(`/invoices/${invoice.id}/void`)); }} loading={busy}><Ban /> Void invoice</Button>}
           </CardContent></Card>
           {canPay && <Card><CardHeader><CardTitle>Record a payment</CardTitle></CardHeader><CardContent>
-            <p className="mb-3 text-xs leading-relaxed text-muted-foreground">Record a bank or cash payment. Online checkout and automatic payment matching are planned for a later upgrade.</p>
+            <p className="mb-3 text-xs leading-relaxed text-muted-foreground">Record a bank or cash payment. {invoice.pay_url ? "Payments through the iDEAL pay link are recorded by themselves." : "Connect Mollie under Companies to let customers pay online with iDEAL."}</p>
             <form className="space-y-3" onSubmit={recordPayment}>
               <label className="grid gap-1.5 text-sm font-medium">Amount<Input type="number" min="0.01" max={invoice.balance_due} step="0.01" value={paymentAmount} onChange={(e) => setPaymentAmount(e.target.value)} required /></label>
-              <label className="grid gap-1.5 text-sm font-medium">Method<NativeSelect value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>{Object.entries(PAYMENT_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</NativeSelect></label>
+              <label className="grid gap-1.5 text-sm font-medium">Method<NativeSelect value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>{Object.entries(PAYMENT_LABEL).filter(([k]) => k !== "ideal" && k !== "online").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</NativeSelect></label>
               <label className="grid gap-1.5 text-sm font-medium">Reference<Input value={paymentReference} onChange={(e) => setPaymentReference(e.target.value)} maxLength={160} placeholder="Optional bank reference" /></label>
               <label className="grid gap-1.5 text-sm font-medium">Note<Textarea value={paymentNote} onChange={(e) => setPaymentNote(e.target.value)} placeholder="Optional internal note" /></label>
               <Button className="w-full" type="submit" loading={busy}><Plus /> Record payment</Button>
             </form>
           </CardContent></Card>}
+          {canPay && issued && <Card><CardHeader><CardTitle>Getting paid</CardTitle></CardHeader><CardContent className="space-y-3 text-sm">
+            {invoice.pay_url ? <div>
+              <p className="font-medium">iDEAL pay link</p>
+              <p className="text-xs text-muted-foreground">On the PDF and in the email. Share it in a chat too.</p>
+              <div className="mt-2 flex gap-2">
+                <Input readOnly value={invoice.pay_url} onFocus={(e) => e.currentTarget.select()} aria-label="Pay link" />
+                <Button size="sm" variant="outline" className="shrink-0" onClick={() => { void navigator.clipboard.writeText(invoice.pay_url!).then(() => toast.success("Pay link copied")); }}><Copy /> Copy</Button>
+              </div>
+            </div> : <p className="text-xs text-muted-foreground">No online pay link: connect Mollie under Companies to add an iDEAL button to invoices in euros.</p>}
+            <div className="border-t pt-3">
+              <p className="font-medium">Payment reminders</p>
+              <p className="text-xs text-muted-foreground">{invoice.reminders_sent ? `${invoice.reminders_sent} sent, last on ${dateText(invoice.last_reminder_at)}.` : "None sent yet."} Automatic reminders are switched on per business under Companies.</p>
+              {can("editor") && <Button size="sm" variant="outline" className="mt-2" loading={busy} onClick={() => runAction(async () => { await api.post(`/invoices/${invoice.id}/remind`); toast.success("Reminder sent"); })}><BellRing /> Send a reminder now</Button>}
+            </div>
+          </CardContent></Card>}
+          {payable && issued && invoice.status !== "void" && <RecurringCard invoiceId={invoice.id} canEdit={can("editor")} />}
+          {invoice.recurring_id && <p className="px-1 text-xs text-muted-foreground">Made automatically by a repeating invoice.</p>}
           <Card><CardHeader><CardTitle>From and to</CardTitle></CardHeader><CardContent className="grid gap-4 text-sm">
             <div><p className="font-medium">{invoice.seller.legal_name || invoice.seller.name}</p>{sellerLines.map((x, i) => <p className="text-muted-foreground" key={i}>{x}</p>)}</div>
             <div className="border-t pt-3"><p className="font-medium">{invoice.customer.legal_name || invoice.customer.name}</p>{customerLines.map((x, i) => <p className="text-muted-foreground" key={i}>{x}</p>)}</div>

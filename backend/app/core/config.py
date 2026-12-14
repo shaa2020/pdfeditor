@@ -103,3 +103,13 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     return Settings()
 
+
+
+def public_app_url() -> str | None:
+    """The app's public address for links in emails and PDFs. Never taken from a request, so a link
+    can't be pointed at another site. Falls back to the first CORS origin."""
+    s = get_settings()
+    url = (s.app_url or (s.cors_origins[0] if s.cors_origins else "") or "").strip().rstrip("/")
+    if url.startswith("https://") or url.startswith("http://localhost") or url.startswith("http://127.0.0.1"):
+        return url
+    return None

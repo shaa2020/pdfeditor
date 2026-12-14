@@ -12,7 +12,7 @@ import { useFetch } from "@/hooks/use-fetch";
 import type { Company } from "@/lib/types";
 import { useCatalog } from "@/lib/invoicing";
 
-type InvoiceStatus = "draft" | "issued" | "sent" | "partially_paid" | "paid" | "overdue" | "void" | "credited" | "converted";
+type InvoiceStatus = "draft" | "issued" | "sent" | "partially_paid" | "paid" | "overdue" | "void" | "credited" | "converted" | "accepted" | "declined" | "expired";
 type InvoiceRow = {
   id: string; company_id: string; invoice_number: string | null; status: InvoiceStatus; invoice_date: string;
   due_date: string; currency: string; total: string; paid_total: string; balance_due: string;
@@ -24,7 +24,7 @@ type Summary = Record<"draft" | "outstanding" | "overdue" | "paid" | "credit_not
 const tabs: { value: string; label: string }[] = [
   { value: "all", label: "All invoices" }, { value: "draft", label: "Drafts" },
   { value: "outstanding", label: "Outstanding" }, { value: "overdue", label: "Overdue" },
-  { value: "paid", label: "Paid" },
+  { value: "paid", label: "Paid" }, { value: "quotes", label: "Quotes" },
 ];
 
 function amount(value: string, currency: string) {
@@ -43,7 +43,8 @@ function dateLabel(value: string) {
 }
 
 function statusStyle(status: InvoiceStatus) {
-  if (status === "paid") return "border-success/30 bg-success/10 text-success";
+  if (status === "paid" || status === "accepted") return "border-success/30 bg-success/10 text-success";
+  if (status === "declined" || status === "expired") return "border-input bg-muted text-muted-foreground";
   if (status === "overdue") return "border-destructive/25 bg-destructive/8 text-destructive";
   if (status === "draft") return "border-input bg-muted text-muted-foreground";
   if (status === "credited" || status === "converted") return "border-input bg-muted text-muted-foreground";
@@ -65,14 +66,16 @@ function InvoicesContent() {
   const { data: summary } = useFetch<Summary>(`/invoices/summary${companyQuery}`);
   const visible = useMemo(() => (invoices ?? []).filter((invoice) => {
     const matchesText = !query || `${invoice.invoice_number ?? "draft"} ${invoice.customer.name} ${invoice.customer.legal_name ?? ""} ${invoice.reference ?? ""}`.toLowerCase().includes(query.toLowerCase());
-    const matchesTab = tab === "all" || (tab === "outstanding" ? ["issued", "sent", "partially_paid"].includes(invoice.status) : invoice.status === tab);
+    const isQuote = invoice.document_kind === "quote";
+    const matchesTab = tab === "quotes" ? isQuote : !isQuote && (tab === "all" || (tab === "outstanding" ? ["issued", "sent", "partially_paid"].includes(invoice.status) : invoice.status === tab));
     return matchesText && matchesTab;
   }), [invoices, query, tab]);
 
   return (
     <div className="mx-auto max-w-7xl">
       <PageHeader title="Invoices" description="Create, issue, and track invoices for your businesses."
-        actions={<Button asChild><Link href="/invoices/new"><Plus /> New invoice</Link></Button>} />
+        actions={<><Button asChild><Link href="/invoices/new"><Plus /> New invoice</Link></Button>
+          <Button variant="outline" asChild><Link href="/invoices/new?type=quote"><Plus /> New quote</Link></Button></>} />
       <div className="mb-5 grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-3">
         {[
           { label: "Drafts", value: summary?.draft, hint: "Ready to review", icon: FileText, tone: "text-muted-foreground" },

@@ -35,6 +35,13 @@ export interface Company {
   /** Small business scheme (kleineondernemersregeling): no VAT charged. */
   kor_enabled?: boolean;
   invoice_language?: "nl" | "en";
+  /** Email payment reminders automatically when an invoice is overdue. */
+  reminders_enabled?: boolean;
+  /** Days after the due date to send reminders, e.g. "7,14,30". */
+  reminder_days?: string;
+  /** A Mollie account is connected, so invoices get an iDEAL pay link. */
+  online_payments?: boolean;
+  online_payments_mode?: "test" | "live" | null;
   /** line-item column names set by hand: {"Netto kg": "quantity"} */
   table_columns?: Record<string, ColumnRole> | null;
   created_at: string;
@@ -44,7 +51,7 @@ export interface Company {
   invoice_count: number;
 }
 
-export type CompanyInput = Partial<Omit<Company, "id" | "has_logo" | "created_at" | "updated_at" | "document_count" | "edited_count" | "invoice_count">> & { name: string };
+export type CompanyInput = Partial<Omit<Company, "id" | "has_logo" | "online_payments" | "online_payments_mode" | "created_at" | "updated_at" | "document_count" | "edited_count" | "invoice_count">> & { name: string };
 
 export type DocumentStatus =
   | "uploaded"

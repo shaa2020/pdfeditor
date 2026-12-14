@@ -15,6 +15,7 @@ KINDS = {
     "credit_note": ("CN", True, "Creditfactuur", "Credit note"),
     "debit_note": ("DN", True, "Debetnota", "Debit note"),
     "proforma": ("PRO", False, "Pro-formafactuur", "Pro forma invoice"),
+    "quote": ("OFF", False, "Offerte", "Quote"),
 }
 
 # ---------------------------------------------------------------- VAT treatments
@@ -126,6 +127,9 @@ TYPES: list[InvoiceType] = [
     _T("proforma", 5, "Pro-formafactuur", "Pro forma invoice", "standard", kind="proforma",
        hint_nl="Een offerte in factuurvorm. Geen factuur: er kan geen btw op worden afgetrokken.",
        hint_en="A quote in invoice form. Not an invoice: no VAT can be reclaimed on it."),
+    _T("quote", 49, "Offerte", "Quote", "standard", kind="quote",
+       hint_nl="Een prijsopgave. Wordt de offerte geaccepteerd, dan maakt u er met één tik een factuur van.",
+       hint_en="A price offer. Once the customer accepts, turn it into an invoice in one tap."),
     _T("credit_note", 6, "Creditfactuur", "Credit note", "standard", kind="credit_note", requires=("related_invoice",),
        hint_nl="Maak een creditfactuur vanaf de factuur die u corrigeert.",
        hint_en="Create a credit note from the invoice you are correcting."),

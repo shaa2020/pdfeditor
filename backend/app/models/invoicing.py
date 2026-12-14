@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -99,6 +100,14 @@ class Invoice(TimestampMixin, TenantScopedMixin, Base):
     customer_snapshot: Mapped[dict | None] = mapped_column(JSONType)
     issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Secret part of the customer's online payment link (/api/pay/<token>).
+    pay_token: Mapped[str | None] = mapped_column(String(48), unique=True, index=True,
+                                                  default=lambda: secrets.token_hex(24))
+    payment_ref: Mapped[str | None] = mapped_column(String(64))  # last online payment started (Mollie id)
+    reminders_sent: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recurring_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("recurring_invoices.id", ondelete="SET NULL", use_alter=True, name="fk_invoices_recurring_id"), index=True)
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow,
@@ -150,3 +159,54 @@ class InvoicePayment(TenantScopedMixin, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     invoice: Mapped[Invoice] = relationship(back_populates="payments")
+
+
+class RecurringInvoice(TenantScopedMixin, Base):
+    """Makes a new invoice from a source invoice every N months (subscriptions, rent, retainers)."""
+
+    __tablename__ = "recurring_invoices"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    company_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    source_invoice_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("invoices.id", ondelete="CASCADE"), index=True)
+    interval_months: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    next_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    end_date: Mapped[date | None] = mapped_column(Date)
+    auto_issue: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    auto_send: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_invoice_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("invoices.id", ondelete="SET NULL"))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow,
+                                                 nullable=False)
+
+
+class Expense(TenantScopedMixin, Base):
+    """A purchase receipt or supplier invoice: the VAT paid on it is reclaimed in the VAT return."""
+
+    __tablename__ = "expenses"
+    __table_args__ = (Index("ix_expenses_company_date", "company_id", "expense_date"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    company_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    supplier: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    expense_date: Mapped[date] = mapped_column(Date, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(40), default="other", nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="EUR", nullable=False)
+    total: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
+    vat_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
+    vat_rate: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))
+    # "draft" while the values read from the receipt still need a look; "confirmed" counts in the VAT return.
+    status: Mapped[str] = mapped_column(String(20), default="confirmed", nullable=False)
+    file_key: Mapped[str | None] = mapped_column(String(512))
+    file_name: Mapped[str | None] = mapped_column(String(255))
+    file_type: Mapped[str | None] = mapped_column(String(80))
+    read_text: Mapped[str | None] = mapped_column(Text)
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow,
+                                                 nullable=False)

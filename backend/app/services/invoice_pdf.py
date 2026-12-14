@@ -147,7 +147,7 @@ LABELS = {
            "deducts": "Aanvulling op factuur {n} van {d}",
            "paid_note": "Betaald op {date} ({method}).", "page": "Pagina", "draft": "CONCEPT",
            "qr_scan": "Scan om te betalen|met uw bankapp",
-           "pay_rows": ("Te betalen", "Uiterlijk", "IBAN", "BIC", "Ten name van", "Kenmerk"),
+           "pay_online": "Betaal direct online met iDEAL", "pay_rows": ("Te betalen", "Uiterlijk", "IBAN", "BIC", "Ten name van", "Kenmerk"),
            "qr_pending": "Hier komt een QR-code om te betalen zodra de factuur is uitgegeven.",
            "methods": {"cash": "contant", "card": "pin", "bank_transfer": "bankoverschrijving", "other": "anders"},
            "exempt": "vrij", "reverse": "verlegd", "none": "—", "rate": "{rate}"},
@@ -162,7 +162,7 @@ LABELS = {
            "deducts": "Addition to invoice {n} of {d}",
            "paid_note": "Paid on {date} ({method}).", "page": "Page", "draft": "DRAFT",
            "qr_scan": "Scan to pay|with your banking app",
-           "pay_rows": ("Amount due", "Pay by", "IBAN", "BIC", "Account name", "Reference"),
+           "pay_online": "Pay online now with iDEAL", "pay_rows": ("Amount due", "Pay by", "IBAN", "BIC", "Account name", "Reference"),
            "qr_pending": "A QR code to pay with appears here once the invoice is issued.",
            "methods": {"cash": "cash", "card": "card", "bank_transfer": "bank transfer", "other": "other"},
            "exempt": "exempt", "reverse": "rev. charge", "none": "—", "rate": "{rate}"},
@@ -303,6 +303,21 @@ def _payment_panel(pages: _Pages, y: float, details: list[tuple[str, str]], qr: 
                    center=True)
             cy += 10
     return y + height
+
+
+def _pay_online_button(pages: _Pages, y: float, url: str, L: dict, T: Theme) -> float:
+    """A tappable "pay online" button under the payment details, linking to the invoice's pay page."""
+    label = L["pay_online"]
+    w = _width(label, 9.5, bold=True) + 36
+    y = pages.room(y + 10, 40)
+    page = pages.page
+    rect = pymupdf.Rect(LEFT, y, LEFT + w, y + 26)
+    page.draw_rect(rect, color=T.accent, fill=T.accent, width=0, radius=0.3)
+    _write(page, LEFT + w / 2, y + 17, label, 9.5, WHITE, bold=True, center=True)
+    page.insert_link({"kind": pymupdf.LINK_URI, "from": rect, "uri": url})
+    short = url.split("://", 1)[-1]
+    _write(page, LEFT + w + 12, y + 17, short if len(short) <= 60 else short[:57] + "...", 7.5, MUTED)
+    return y + 26
 
 
 def _mix(color, amount: float):
@@ -616,6 +631,8 @@ def _render(payload: dict[str, Any], T: Theme) -> bytes:
             details.append((r[3], seller["bic"]))
         details += [(r[4], seller.get("legal_name") or seller.get("name") or ""), (r[5], number)]
         y = _payment_panel(pages, y, details, payload.get("payment_qr") or {}, L, T)
+        if payload.get("pay_url"):
+            y = _pay_online_button(pages, y, payload["pay_url"], L, T)
     for heading, body in ((L["notes"], payload.get("notes")), (L["terms"], payload.get("terms"))):
         if not body:
             continue

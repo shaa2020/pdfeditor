@@ -69,6 +69,8 @@ export function CompanyFormDialog({
         payment_qr: form.payment_qr !== false,
         invoice_template: form.invoice_template ?? "classic",
         invoice_language: form.invoice_language ?? "nl",
+        reminders_enabled: !!form.reminders_enabled,
+        reminder_days: (form.reminder_days ?? "7,14,30").trim() || "7,14,30",
       };
       let saved = company
         ? await api.put<Company>(`/companies/${company.id}`, payload)
@@ -142,6 +144,22 @@ export function CompanyFormDialog({
               <span><span className="font-medium">Show a payment QR code on invoices</span>
                 <span className="block text-xs text-muted-foreground">Customers scan it with their banking app to pay the amount due to your IBAN, with the invoice number as reference. Needs an IBAN; only for invoices in euros. Not every banking app reads these codes, so your IBAN is always printed as well.</span></span>
             </label>
+            <div className="rounded-lg border p-3 text-sm sm:col-span-2">
+              <label className="flex items-start gap-2.5">
+                <input type="checkbox" className="mt-0.5 h-4 w-4" checked={!!form.reminders_enabled} onChange={(e) => setForm({ ...form, reminders_enabled: e.target.checked })} />
+                <span><span className="font-medium">Send payment reminders automatically</span>
+                  <span className="block text-xs text-muted-foreground">When an invoice is still unpaid after its due date, the customer gets a friendly reminder email with the invoice attached, once a day at most.</span></span>
+              </label>
+              {form.reminders_enabled && (
+                <div className="mt-3 space-y-1.5 pl-6">
+                  <Label htmlFor="c-rdays">Days after the due date</Label>
+                  <Input id="c-rdays" inputMode="numeric" placeholder="7,14,30" value={form.reminder_days ?? "7,14,30"}
+                    onChange={(e) => setForm({ ...form, reminder_days: e.target.value.replace(/[^\d,\s]/g, "") })} />
+                  <p className="text-xs text-muted-foreground">Up to 5 days, separated by commas. 7,14,30 sends a reminder a week, two weeks and a month after the due date.</p>
+                </div>
+              )}
+            </div>
+            {company && <OnlinePayments company={company} onChange={onSaved} />}
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="c-logo">Company logo</Label>
               <Input id="c-logo" type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(e) => setLogo(e.target.files?.[0] ?? null)} />
@@ -160,6 +178,63 @@ export function CompanyFormDialog({
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function OnlinePayments({ company, onChange }: { company: Company; onChange: (c: Company) => void }) {
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [state, setState] = useState({ on: !!company.online_payments, mode: company.online_payments_mode ?? null });
+  useEffect(() => { setState({ on: !!company.online_payments, mode: company.online_payments_mode ?? null }); }, [company]);
+
+  const update = (on: boolean, mode: "test" | "live" | null) => {
+    setState({ on, mode });
+    onChange({ ...company, online_payments: on, online_payments_mode: mode });
+  };
+  const connect = async () => {
+    setBusy(true);
+    try {
+      const res = await api.put<{ online_payments: boolean; mode: "test" | "live" }>(`/companies/${company.id}/online-payments`, { api_key: key.trim() });
+      update(true, res.mode);
+      setKey("");
+      toast.success(res.mode === "test" ? "Mollie connected in test mode" : "Mollie connected");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not connect Mollie");
+    } finally { setBusy(false); }
+  };
+  const disconnect = async () => {
+    setBusy(true);
+    try {
+      await api.delete(`/companies/${company.id}/online-payments`);
+      update(false, null);
+      toast.success("Online payments turned off");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not disconnect");
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="space-y-2 rounded-lg border p-3 text-sm sm:col-span-2">
+      <p className="font-medium">Online payments with iDEAL</p>
+      {state.on ? (
+        <>
+          <p className="text-xs text-muted-foreground">
+            Mollie is connected{state.mode === "test" ? " in test mode: payments are not real" : ""}. Every invoice in euros gets a pay button in the PDF and the email, and paid invoices are marked paid automatically.
+          </p>
+          <Button type="button" size="sm" variant="outline" onClick={disconnect} loading={busy}>Turn off online payments</Button>
+        </>
+      ) : (
+        <>
+          <p className="text-xs text-muted-foreground">
+            Customers pay with one tap and the invoice is marked paid by itself. You need a Mollie account: copy the API key from Mollie (Developers, API keys) and paste it here. A key starting with test_ lets you try it without real money.
+          </p>
+          <div className="flex gap-2 max-sm:flex-col">
+            <Input type="password" autoComplete="off" placeholder="live_… or test_…" value={key} onChange={(e) => setKey(e.target.value)} aria-label="Mollie API key" />
+            <Button type="button" size="sm" className="shrink-0" onClick={connect} loading={busy} disabled={!key.trim()}>Connect Mollie</Button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 

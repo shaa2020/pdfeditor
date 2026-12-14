@@ -97,6 +97,8 @@ class CompanyIn(BaseModel):
     bic: str | None = Field(default=None, max_length=11)
     payment_qr: bool = True
     invoice_template: str = Field(default="classic", max_length=20)
+    reminders_enabled: bool = False
+    reminder_days: str = Field(default="7,14,30", max_length=40)
     website: str | None = Field(default=None, max_length=255)
     legal_form: Literal["zzp", "eenmanszaak", "vof", "maatschap", "cv", "bv", "nv", "stichting", "vereniging",
                         "cooperatie", "foreign", "other"] | None = None
@@ -140,6 +142,17 @@ class CompanyIn(BaseModel):
             raise ValueError("IBAN is not valid.")
         return v
 
+    @field_validator("reminder_days")
+    @classmethod
+    def check_reminder_days(cls, v: str) -> str:
+        try:
+            days = sorted({int(x) for x in v.replace(";", ",").split(",") if x.strip()})
+        except ValueError:
+            raise ValueError("Reminder days are whole numbers, e.g. 7,14,30.") from None
+        if not days or len(days) > 5 or days[0] < 1 or days[-1] > 365:
+            raise ValueError("Give 1 to 5 reminder days between 1 and 365, e.g. 7,14,30.")
+        return ",".join(str(d) for d in days)
+
     @field_validator("invoice_template")
     @classmethod
     def check_template(cls, v: str) -> str:
@@ -181,6 +194,10 @@ class CompanyOut(ORM):
     bic: str | None = None
     payment_qr: bool = True
     invoice_template: str = "classic"
+    reminders_enabled: bool = False
+    reminder_days: str = "7,14,30"
+    online_payments: bool = False
+    online_payments_mode: str | None = None
     website: str | None
     legal_form: str | None = None
     rsin: str | None = None

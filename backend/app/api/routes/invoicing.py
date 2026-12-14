@@ -6,8 +6,10 @@ import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -20,7 +22,7 @@ from app.schemas_invoicing import (
 )
 from app.services.audit import audit
 from app.services.storage import get_storage
-from app.services.invoice_email import send_invoice_email
+from app.services.invoice_email import invoice_message, send_email
 from app.services.invoice_pdf import render_invoice_pdf
 from app.services.invoice_themes import THEMES
 from app.services.money import round_currency
@@ -196,8 +198,14 @@ def _display_status(invoice: Invoice, today: date | None = None, credited: Decim
         return "void"
     if invoice.status == "draft":
         return "draft"
-    if invoice.document_kind == "proforma":
-        return "converted" if invoice.status == "converted" else "issued"
+    if invoice.document_kind in ("proforma", "quote"):
+        if invoice.status in ("converted", "declined"):
+            return invoice.status
+        if invoice.status == "accepted":
+            return "accepted"
+        if invoice.document_kind == "quote" and invoice.due_date < (today or date.today()):
+            return "expired"
+        return "sent" if invoice.status == "sent" else "issued"
     if invoice.document_kind == "credit_note":
         return "issued"
     if credited > 0 and credited >= invoice.total:
@@ -226,6 +234,10 @@ def _wording(invoice: Invoice) -> dict:
     if invoice.vat_note and invoice.vat_treatment != "standard":
         lines_nl.append(invoice.vat_note.strip())
         lines_en.append(invoice.vat_note.strip())
+    if invoice.document_kind == "quote":
+        lines_nl.append(f"Deze offerte is geldig tot en met {invoice.due_date.strftime('%d-%m-%Y')}. "
+                        "Dit is geen factuur.")
+        lines_en.append(f"This quote is valid until {invoice.due_date.strftime('%d-%m-%Y')}. It is not an invoice.")
     if invoice.document_kind == "proforma":
         lines_nl.append("Dit is geen factuur. Hierop kan geen btw worden afgetrokken.")
         lines_en.append("This is not an invoice. No VAT can be deducted on the basis of this document.")
@@ -311,6 +323,9 @@ def _invoice_dict(db: Session, invoice: Invoice, related: Invoice | None = None)
         "payments": [{"id": str(p.id), "amount": _m(p.amount, cur), "paid_at": p.paid_at, "method": p.method,
                       "reference": p.reference, "note": p.note} for p in invoice.payments],
         "issued_at": invoice.issued_at, "sent_at": invoice.sent_at,
+        "pay_url": pay_url(invoice), "reminders_sent": invoice.reminders_sent,
+        "last_reminder_at": invoice.last_reminder_at,
+        "recurring_id": str(invoice.recurring_id) if invoice.recurring_id else None,
         "created_at": invoice.created_at, "updated_at": invoice.updated_at,
     }
 
@@ -487,9 +502,10 @@ def invoice_summary(company_id: uuid.UUID | None = None, db: Session = Depends(g
         _company(db, company_id)
         stmt = stmt.where(Invoice.company_id == company_id)
     rows = db.scalars(stmt).unique().all()
-    keys = ("draft", "outstanding", "overdue", "paid", "credit_notes", "revenue", "vat")
+    keys = ("draft", "outstanding", "overdue", "paid", "credit_notes", "revenue", "vat", "quotes_open")
     totals: dict[str, dict[str, Decimal]] = {key: {} for key in keys}
-    counts = {key: 0 for key in ("total", "draft", "outstanding", "overdue", "paid", "credit_notes", "proforma")}
+    counts = {key: 0 for key in ("total", "draft", "outstanding", "overdue", "paid", "credit_notes", "proforma",
+                                  "quotes_open")}
 
     def add(group: str, currency: str, amount: Decimal) -> None:
         totals[group][currency] = totals[group].get(currency, Decimal("0")) + amount
@@ -499,6 +515,11 @@ def invoice_summary(company_id: uuid.UUID | None = None, db: Session = Depends(g
         status = _display_status(row, credited=credited)
         if row.document_kind == "proforma":
             counts["proforma"] += 1
+            continue
+        if row.document_kind == "quote":
+            if status in ("issued", "sent", "accepted"):
+                counts["quotes_open"] += 1
+                add("quotes_open", row.currency, row.total)
             continue
         counts["total"] += 1
         if status == "draft":
@@ -612,13 +633,13 @@ def delete_invoice(invoice_id: uuid.UUID, request: Request, db: Session = Depend
     return {"ok": True}
 
 
-def _copy(db: Session, source: Invoice, user: User, *, invoice_type: str, kind: str, negate: bool = False,
+def _copy(db: Session, source: Invoice, user: User | None, *, invoice_type: str, kind: str, negate: bool = False,
           related_id: uuid.UUID | None = None) -> Invoice:
     today = date.today()
     term = max((source.due_date - source.invoice_date).days, 0)
     copy = Invoice(company_id=source.company_id, customer_id=source.customer_id, invoice_date=today,
                    due_date=today + timedelta(days=term), currency=source.currency, notes=source.notes,
-                   terms=source.terms, status="draft", created_by_id=user.id, document_kind=kind,
+                   terms=source.terms, status="draft", created_by_id=user.id if user else None, document_kind=kind,
                    invoice_type=invoice_type, vat_treatment=source.vat_treatment, vat_basis=source.vat_basis,
                    vat_note=source.vat_note, language=source.language, supply_date=source.supply_date,
                    period_start=source.period_start, period_end=source.period_end, reference=source.reference,
@@ -650,12 +671,13 @@ def duplicate_invoice(invoice_id: uuid.UUID, body: DuplicateIn, request: Request
     if not target.available or target.kind in ("credit_note", "debit_note"):
         raise HTTPException(422, "Duplicate as an invoice or pro forma. Credit notes are made from the invoice.")
     copy = _copy(db, source, user, invoice_type=target.key, kind=target.kind)
-    if source.document_kind == "proforma" and target.kind == "invoice":
+    if source.document_kind in ("proforma", "quote") and target.kind == "invoice":
         copy.related_invoice_id = None
-        if source.status == "issued":
+        if source.status in ("issued", "sent", "accepted"):
             source.status = "converted"
-        audit(db, user, "invoice.proforma_converted", "invoice", copy.id, company_id=copy.company_id,
-              summary=f"Turned pro forma {source.invoice_number or ''} into an invoice draft", request=request)
+        what = "quote" if source.document_kind == "quote" else "pro forma"
+        audit(db, user, f"invoice.{source.document_kind}_converted", "invoice", copy.id, company_id=copy.company_id,
+              summary=f"Turned {what} {source.invoice_number or ''} into an invoice draft", request=request)
     else:
         audit(db, user, "invoice.duplicated", "invoice", copy.id, company_id=copy.company_id,
               summary=f"Duplicated {source.invoice_number or 'a draft'}", request=request)
@@ -697,6 +719,14 @@ def _next_number(db: Session, company: Company, invoice: Invoice) -> str:
 def issue_invoice(invoice_id: uuid.UUID, request: Request, db: Session = Depends(get_db),
                   user: User = Depends(require_role("editor"))):
     invoice = _load(db, invoice_id, lock=True)
+    issue(db, invoice, user, request=request)
+    db.commit()
+    db.refresh(invoice)
+    return _invoice_dict(db, invoice)
+
+
+def issue(db: Session, invoice: Invoice, user: User | None, *, request: Request | None = None) -> None:
+    """Number and lock a draft. Raises HTTPException when it can't be issued. The caller commits."""
     if invoice.status != "draft":
         raise HTTPException(409, "Only a draft invoice can be issued.")
     company = db.scalar(select(Company).where(Company.id == invoice.company_id).with_for_update())
@@ -718,15 +748,12 @@ def issue_invoice(invoice_id: uuid.UUID, request: Request, db: Session = Depends
     if itype.paid_on_issue and invoice.total > 0:
         db.add(InvoicePayment(invoice_id=invoice.id, amount=invoice.total, paid_at=invoice.issued_at,
                               method=itype.paid_on_issue, reference=invoice.invoice_number,
-                              note="Paid when issued", created_by_id=user.id))
+                              note="Paid when issued", created_by_id=user.id if user else None))
         invoice.paid_total = invoice.total
         invoice.status = "paid"
     audit(db, user, "invoice.issued", "invoice", invoice.id, company_id=company.id,
           details={"warnings": [w["code"] for w in result["warnings"]]},
           summary=f"Issued {itype.en.lower()} {invoice.invoice_number}", request=request)
-    db.commit()
-    db.refresh(invoice)
-    return _invoice_dict(db, invoice)
 
 
 @router.post("/api/invoices/{invoice_id}/payments", status_code=201)
@@ -758,31 +785,86 @@ def record_payment(invoice_id: uuid.UUID, body: InvoicePaymentCreate, request: R
     return _invoice_dict(db, invoice)
 
 
+def _email_amount(value, currency: str, language: str) -> str:
+    """"€ 1.234,50" in Dutch, "€ 1,234.50" in English."""
+    text = f"{round_currency(Decimal(value or 0), currency):,.2f}"
+    if language == "nl":
+        text = text.replace(",", "\u0000").replace(".", ",").replace("\u0000", ".")
+    symbol = {"EUR": "€", "USD": "$", "GBP": "£"}.get(currency, currency)
+    return f"{symbol} {text}"
+
+
+def pay_url(invoice: Invoice) -> str | None:
+    """The customer's online payment link, when this business takes online payments (see payments.py)."""
+    from app.services.payments import public_pay_url
+    return public_pay_url(invoice)
+
+
+def email_invoice(db: Session, invoice: Invoice, *, reminder: bool = False) -> tuple[str, str]:
+    """Email the invoice PDF (or a payment reminder) to the customer. Returns (recipient, provider id).
+
+    Raises HTTPException with a clear message when there is no address or email isn't set up.
+    """
+    customer = invoice.customer
+    snapshot = invoice.customer_snapshot or {}
+    recipient = snapshot.get("email") or customer.email
+    if not recipient:
+        raise HTTPException(422, "Add an email address to the customer before sending this invoice.")
+    seller_info = invoice.seller_snapshot or _seller_snapshot(_company(db, invoice.company_id))
+    seller = seller_info.get("legal_name") or seller_info.get("name") or ""
+    pdf = _render_pdf(db, invoice)
+    language = invoice.language if invoice.language in ("nl", "en") else "nl"
+    amount_value = _balance(invoice, _credited(db, invoice)) if reminder else invoice.total
+    subject, text, html = invoice_message(
+        kind=invoice.document_kind, language=language, number=invoice.invoice_number or "",
+        amount=_email_amount(amount_value, invoice.currency, language), due=invoice.due_date.strftime("%d-%m-%Y"),
+        seller=seller, customer=snapshot.get("name") or customer.name,
+        pay_url=pay_url(invoice), reminder=reminder)
+    try:
+        email_id = send_email(recipient=recipient, subject=subject, text=text, html=html,
+                              attachments=[(f"{invoice.invoice_number or 'invoice'}.pdf", pdf)],
+                              reply_to=seller_info.get("email"))
+    except RuntimeError as exc:
+        message = str(exc)
+        code = 503 if "not configured" in message.lower() else 502
+        raise HTTPException(code, message) from exc
+    return recipient, email_id
+
+
 @router.post("/api/invoices/{invoice_id}/send")
 def send_invoice(invoice_id: uuid.UUID, request: Request, db: Session = Depends(get_db),
                  user: User = Depends(require_role("editor"))):
     invoice = _load(db, invoice_id, lock=True)
     if invoice.status in ("draft", "void"):
         raise HTTPException(409, "Issue this invoice before sending it.")
-    customer = invoice.customer
-    recipient = (invoice.customer_snapshot or {}).get("email") or customer.email
-    if not recipient:
-        raise HTTPException(422, "Add an email address to the customer before sending this invoice.")
-    pdf = _render_pdf(db, invoice)
-    try:
-        email_id = send_invoice_email(recipient=recipient, invoice_number=invoice.invoice_number or "invoice",
-                                      amount=invoice.total, currency=invoice.currency,
-                                      due_date=invoice.due_date.isoformat(), pdf=pdf)
-    except RuntimeError as exc:
-        message = str(exc)
-        code = 503 if "not configured" in message.lower() else 502
-        raise HTTPException(code, message) from exc
+    recipient, email_id = email_invoice(db, invoice)
     if invoice.status == "issued":
         invoice.status = "sent"
     invoice.sent_at = datetime.now(timezone.utc)
     audit(db, user, "invoice.sent", "invoice", invoice.id, company_id=invoice.company_id,
           details={"recipient": recipient, "provider": "resend", "provider_email_id": email_id},
-          summary=f"Sent invoice {invoice.invoice_number} to {recipient}", request=request)
+          summary=f"Sent {invoice.invoice_number} to {recipient}", request=request)
+    db.commit()
+    return _invoice_dict(db, invoice)
+
+
+class QuoteDecisionIn(BaseModel):
+    decision: Literal["accepted", "declined"]
+
+
+@router.post("/api/invoices/{invoice_id}/quote-decision")
+def decide_quote(invoice_id: uuid.UUID, body: QuoteDecisionIn, request: Request, db: Session = Depends(get_db),
+                 user: User = Depends(require_role("editor"))):
+    """Record that the customer accepted or declined a quote. Accepted quotes are converted with duplicate."""
+    invoice = _load(db, invoice_id, lock=True)
+    if invoice.document_kind != "quote":
+        raise HTTPException(409, "Only quotes can be accepted or declined.")
+    if invoice.status not in ("issued", "sent", "accepted", "declined"):
+        raise HTTPException(409, "Issue the quote first." if invoice.status == "draft"
+                            else "This quote has already been turned into an invoice.")
+    invoice.status = body.decision
+    audit(db, user, f"invoice.quote_{body.decision}", "invoice", invoice.id, company_id=invoice.company_id,
+          summary=f"Quote {invoice.invoice_number} marked {body.decision}", request=request)
     db.commit()
     return _invoice_dict(db, invoice)
 

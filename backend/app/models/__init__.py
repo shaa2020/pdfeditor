@@ -17,10 +17,12 @@ from app.models.models import (  # noqa: F401
 )
 
 from app.models.invoicing import (  # noqa: F401
+    Expense,
     Invoice,
     InvoiceCustomer,
     InvoiceLineItem,
     InvoicePayment,
     ProductService,
+    RecurringInvoice,
 )
 

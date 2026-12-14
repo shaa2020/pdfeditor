@@ -164,11 +164,12 @@ def test_send_invoice_by_email(client):
     r = client.post(f"/api/invoices/{inv['id']}/send")
     assert r.status_code == 503  # email not configured: clear message, nothing marked sent
     assert client.get(f"/api/invoices/{inv['id']}").json()["sent_at"] is None
-    with patch("app.api.routes.invoicing.send_invoice_email", return_value="em_1") as send:
+    with patch("app.api.routes.invoicing.send_email", return_value="em_1") as send:
         r = client.post(f"/api/invoices/{inv['id']}/send")
     assert r.status_code == 200 and r.json()["status"] == "sent"
     kwargs = send.call_args.kwargs
-    assert kwargs["recipient"] == "ap@buyer.example" and kwargs["pdf"].startswith(b"%PDF")
+    assert kwargs["recipient"] == "ap@buyer.example" and kwargs["attachments"][0][1].startswith(b"%PDF")
+    assert inv["invoice_number"] is None and "Email Seller BV" in kwargs["subject"]
 
 
 def test_business_with_issued_invoices_cannot_be_deleted(client):

@@ -152,3 +152,29 @@ export async function download(path: string, fallbackName: string, init?: Reques
 
 export const fileUrl = (documentId: string, opts: { versionId?: string; which?: "current" | "original"; download?: boolean } = {}) =>
   `/documents/${documentId}/file${qs({ version_id: opts.versionId, which: opts.which, download: opts.download })}`;
+
+/**
+ * Share a file from the API through the phone's share sheet (WhatsApp, Mail, Messages…).
+ * Returns "shared", "cancelled", or "downloaded" when the device can't share files (then it downloads).
+ */
+export async function shareFile(path: string, filename: string, text?: string): Promise<"shared" | "cancelled" | "downloaded"> {
+  const res = await fetch(`/api${path}`, { credentials: "same-origin" });
+  if (!res.ok) throw await parseError(res);
+  const blob = await res.blob();
+  const file = new File([blob], filename, { type: blob.type || "application/pdf" });
+  const data: ShareData = { files: [file], title: filename, ...(text ? { text } : {}) };
+  if (typeof navigator !== "undefined" && navigator.canShare?.(data)) {
+    try {
+      await navigator.share(data);
+      return "shared";
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return "cancelled";
+      throw e;
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return "downloaded";
+}

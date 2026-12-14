@@ -37,6 +37,10 @@ def _counts(db: Session, ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[int, int
 def _out(c: Company, counts: dict) -> CompanyOut:
     out = CompanyOut.model_validate(c)
     out.has_logo = bool(c.logo_key)
+    from app.api.routes.payments import online_payments_state
+
+    for key, value in online_payments_state(c).items():
+        setattr(out, key, value)
     out.document_count, out.edited_count, out.invoice_count = counts.get(c.id, (0, 0, 0))
     return out
 
@@ -99,7 +103,8 @@ def update_company(company_id: uuid.UUID, body: CompanyIn, request: Request, db:
     if dup:
         raise HTTPException(409, "A company with this name already exists.")
     data = body.model_dump()
-    for key in ("legal_form", "rsin", "kor_enabled", "invoice_language", "bic", "payment_qr", "invoice_template"):
+    for key in ("legal_form", "rsin", "kor_enabled", "invoice_language", "bic", "payment_qr", "invoice_template",
+                "reminders_enabled", "reminder_days"):
         if key not in body.model_fields_set:  # older clients don't send these: keep what is stored
             data.pop(key)
     before = {k: getattr(c, k) for k in data}

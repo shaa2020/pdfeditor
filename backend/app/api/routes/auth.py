@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import get_settings, public_app_url
 from app.core.database import get_db
 from app.core.security import (
     client_ip,
@@ -99,12 +99,8 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
 
 
 def _app_url() -> str | None:
-    """Where reset links point. Never taken from the request, so a link can't be sent to another site."""
-    s = get_settings()
-    url = (s.app_url or (s.cors_origins[0] if s.cors_origins else "") or "").strip().rstrip("/")
-    if url.startswith("https://") or url.startswith("http://localhost") or url.startswith("http://127.0.0.1"):
-        return url
-    return None
+    """Where reset links point (see public_app_url)."""
+    return public_app_url()
 
 
 FORGOT_REPLY = {"ok": True, "message": "If an account exists for that email, we've sent a link to reset the password."}
