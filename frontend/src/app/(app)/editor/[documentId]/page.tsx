@@ -12,8 +12,8 @@ import type { ApprovalState, Change, ChangeResult, DetectedField, DocumentDetail
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/auth-provider";
 import { ErrorBox, Notice, StatusBadge, ValidationList } from "@/components/common";
-import { ChangeDetail, ChangeList, DecisionBar, changeTitle } from "@/components/editor/change-panels";
-import { InlineEditor, ShortcutsDialog, SignatureDialog, StyleControls, downscaleImage, intToHex } from "@/components/editor/page-tools";
+import { ChangeDetail, ChangeList, DecisionBar, changeTitle, moveTitle } from "@/components/editor/change-panels";
+import { InlineEditor, MoveBar, ShortcutsDialog, SignatureDialog, StyleControls, downscaleImage, intToHex } from "@/components/editor/page-tools";
 import { changeTone, changesKey, itemApi } from "@/components/editor/item-actions";
 import { CalcNotes, CalculationTable } from "@/components/editor/calculation-table";
 import { TableColumnsDialog } from "@/components/editor/table-columns-dialog";
@@ -22,7 +22,7 @@ import { InvoiceCalculator, PickBanner, type PickTarget, type Picked } from "@/c
 import { ApprovalBanner, InvoiceChecks, SendForApprovalHint, checkCounts, useItemChecks } from "@/components/editor/review-panels";
 import { PageCompare, type CompareMode } from "@/components/pdf/page-compare";
 import { PageThumbnails, type PageMark } from "@/components/pdf/page-thumbnails";
-import { PdfViewer, type Highlight, type ZoomState } from "@/components/pdf/pdf-viewer";
+import { PdfViewer, type Highlight, type OverlayContext, type ZoomState } from "@/components/pdf/pdf-viewer";
 import { Badge } from "@/components/ui/badge";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
@@ -335,6 +335,17 @@ export default function SingleEditorPage() {
 
   const resultFor = (id: string) => results.find((r) => r.id === id);
   const activeChange = selection?.kind === "change" ? changes.find((c) => c.id === selection.id) : undefined;
+  const [moveClosed, setMoveClosed] = useState<string | null>(null);
+  const moveBar = (ctx: OverlayContext) => {
+    const c = activeChange;
+    if (!c || !ia || locked || savedSrc || moveClosed === c.id || ctx.page !== c.page) return null;
+    const dx = c.dx || 0, dy = c.dy || 0;
+    const rect = resultFor(c.id)?.inserted_rect ?? [c.rect[0] + dx, c.rect[1] + dy, c.rect[2] + dx, c.rect[3] + dy];
+    return (
+      <MoveBar ctx={ctx} rect={rect} label={moveTitle(c).replace(" this", "")} dx={dx} dy={dy} busy={busy}
+        onMove={(nx, ny) => run(() => ia.update(c.id, { dx: nx, dy: ny }))} onClose={() => setMoveClosed(c.id)} />
+    );
+  };
 
   // ---- highlights
   const originalHighlights: Highlight[] = useMemo(() => {
@@ -734,6 +745,7 @@ export default function SingleEditorPage() {
       }
       highlights={savedSrc ? [] : previewHighlights}
       onHighlightClick={onHighlight}
+      renderOverlay={moveBar}
       page={page}
       onPageChange={setPage}
       zoom={zoom}
@@ -856,7 +868,14 @@ export default function SingleEditorPage() {
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       {ia && !locked && (
         <AddLineDialog open={addLineOpen} onOpenChange={setAddLineOpen} ia={ia} fieldsKey={fields.length} anchor={lineAnchor}
-          onAdded={(it) => { updateItem(it); toast.success("Line added for review. The totals were updated"); setTab("changes"); }} />
+          onAdded={(it) => {
+            const before = new Set(changes.map((c) => c.id));
+            updateItem(it);
+            toast.success("Line added. Use the arrows to move it if needed");
+            const added = it.changes.find((c) => c.kind === "add_line" && !before.has(c.id));
+            if (added) { setSelection({ kind: "change", id: added.id }); setPage(added.page); setSingle("preview"); setMoveClosed(null); }
+            else setTab("changes");
+          }} />
       )}
       {ia && !locked && (
         <InvoiceCalculator open={calcOpen} hidden={!!calcPick} ia={ia} run={(fn) => run(fn)} picked={calcPicked}

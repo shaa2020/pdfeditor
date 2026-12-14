@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { Bold, Check, Eraser, Italic, MoreHorizontal, RotateCcw, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bold, Check, Eraser, Italic, MoreHorizontal, RotateCcw, Trash2, X } from "lucide-react";
 import { api } from "@/lib/api";
 import type { FontFamily, StyleOverride } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -176,6 +176,47 @@ export function InlineEditor({
         <Button size="icon-sm" variant="ghost" onClick={onCancel} aria-label="Cancel" title="Cancel (Esc)"><X /></Button>
       </div>
       <div className="mt-1 inline-block rounded-md bg-card/95 px-1.5 py-0.5 text-[10px] text-muted-foreground shadow-sm">{multiline ? "Enter to save, Shift+Enter for a new line" : "Enter to save"}, Esc to cancel</div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- move bar
+
+/** Arrow buttons shown on the page under the selected change, to move it. */
+export function MoveBar({ ctx, rect, label, dx, dy, busy, onMove, onClose }: {
+  ctx: OverlayContext;
+  rect: number[];
+  label: string;
+  dx: number;
+  dy: number;
+  busy?: boolean;
+  onMove: (dx: number, dy: number) => void;
+  onClose: () => void;
+}) {
+  const [step, setStep] = useState(1);
+  const pos = ctx.toViewport(rect);
+  if (!pos) return null;
+  const clamp = (v: number) => Math.max(-200, Math.min(200, Math.round(v * 10) / 10));
+  const nudge = (x: number, y: number) => onMove(clamp(dx + x * step), clamp(dy + y * step));
+  const arrows: [string, typeof ArrowUp, number, number][] = [
+    ["Move left", ArrowLeft, -1, 0], ["Move up", ArrowUp, 0, -1], ["Move down", ArrowDown, 0, 1], ["Move right", ArrowRight, 1, 0],
+  ];
+  return (
+    <div
+      className="absolute z-30 flex max-w-[calc(100%-8px)] flex-wrap items-center gap-1 rounded-xl border bg-card p-1 shadow-lg max-sm:left-1! max-sm:flex-nowrap"
+      style={{ left: Math.max(4, pos.left), top: pos.top + pos.height + 6 }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      role="toolbar"
+      aria-label={label}
+    >
+      <span className="px-1.5 text-xs font-medium max-sm:hidden">{label}</span>
+      {arrows.map(([name, Icon, x, y]) => (
+        <Button key={name} size="icon-sm" variant="outline" className="max-md:size-10" aria-label={name} title={name} disabled={busy} onClick={() => nudge(x, y)}><Icon /></Button>
+      ))}
+      <button type="button" className="rounded-md border px-2 py-1 text-xs tabular-nums max-md:py-2" onClick={() => setStep((s) => (s === 1 ? 5 : 1))} title="Step size">{step} pt</button>
+      {(dx !== 0 || dy !== 0) && <Button size="icon-sm" variant="ghost" className="max-md:size-10" aria-label="Back to the original place" title="Back to the original place" disabled={busy} onClick={() => onMove(0, 0)}><RotateCcw /></Button>}
+      <Button size="icon-sm" variant="ghost" className="max-md:size-10" aria-label="Close" title="Close" onClick={onClose}><X /></Button>
     </div>
   );
 }

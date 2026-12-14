@@ -159,11 +159,13 @@ export function ChangeDetail({
       </div>
       <div className="text-xs text-muted-foreground">Page {change.page + 1}{change.ocr ? " · OCR text" : ""}{change.confidence != null ? ` · confidence ${Math.round(change.confidence)}%` : ""}</div>
 
+      {!readOnly && <MovePad title={moveTitle(change)} dx={change.dx || 0} dy={change.dy || 0} busy={busy} onMove={(dx, dy) => run(() => ia.update(change.id, { dx, dy }))} />}
+
       {change.kind === "stamp" && <StampEditor change={change} readOnly={readOnly} onSave={(patch) => run(() => ia.update(change.id, patch))} />}
       {(change.kind === "image" || change.kind === "whiteout") && (
         <p className="text-sm text-muted-foreground">
           {change.kind === "whiteout" ? "Everything inside this box is covered with the page background, and text under it is removed." : change.cover ? "The image replaces what was underneath (for example an old logo)." : "The image is placed on top of the page."}
-          {" "}Use the arrows below to move it.
+          {" "}Use the arrows above to move it.
         </p>
       )}
       {isAddedLine(change) && (
@@ -250,7 +252,6 @@ export function ChangeDetail({
 
       {!readOnly && (
         <>
-          <MovePad title={moveTitle(change)} dx={change.dx || 0} dy={change.dy || 0} busy={busy} onMove={(dx, dy) => run(() => ia.update(change.id, { dx, dy }))} />
           {!isAddedLine(change) && <details className="rounded-lg border p-3 text-sm">
             <summary className="cursor-pointer text-xs font-medium">{isGraphic(change) ? "Exact position" : "Alignment and exact position"}</summary>
             <div className="mt-3 grid grid-cols-2 gap-2">
@@ -295,11 +296,11 @@ export function ChangeDetail({
   );
 }
 
-const moveTitle = (c: Change) =>
+export const moveTitle = (c: Change) =>
   isAddedLine(c) ? "Move this line" : c.kind === "image" ? "Move this image" : c.kind === "stamp" ? "Move this stamp"
     : c.kind === "whiteout" ? "Move this box" : "Move this text";
 
-const clampOffset = (v: number) => Math.max(-200, Math.min(200, Math.round(v * 10) / 10));
+export const clampOffset = (v: number) => Math.max(-200, Math.min(200, Math.round(v * 10) / 10));
 
 function MovePad({ title, dx, dy, busy, onMove }: { title: string; dx: number; dy: number; busy?: boolean; onMove: (dx: number, dy: number) => void }) {
   const [step, setStep] = useState(1);
