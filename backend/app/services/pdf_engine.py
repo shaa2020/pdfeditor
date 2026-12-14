@@ -1391,6 +1391,67 @@ def _textwriter_offset(doc: pymupdf.Document, page_no: int) -> pymupdf.Point:
         return pymupdf.Point(0, 0)
 
 
+_PDF_TOKEN = re.compile(rb"\((?:\\.|[^\\)])*\)|<<|>>|<[0-9A-Fa-f\s]*>|\[|\]|/[^\s/\[\]()<>{}%]+|[-+]?(?:\d+\.?\d*|\.\d+)|[A-Za-z'\"*]+")
+_SHOW_OPS = {b"Tj", b"TJ", b"'", b'"'}
+_STROKE_MODES = {1, 2, 5, 6}
+
+
+def _redact(page: pymupdf.Page, **kw: Any) -> None:
+    """page.apply_redactions, keeping the outline width of outlined ("fake bold") text.
+
+    Redaction rewrites the page's content and drops the line width that such text relies on,
+    so it falls back to 1pt and turns into a smudge. The widths are written back after.
+    """
+    def stroked() -> list[tuple[pymupdf.Rect, float]]:
+        try:
+            return [(pymupdf.Rect(t["bbox"]), float(t.get("linewidth") or 0)) for t in page.get_texttrace()
+                    if t.get("type") == 1]
+        except Exception:  # pragma: no cover
+            return []
+
+    before = stroked()
+    page.apply_redactions(**kw)
+    if not before:
+        return
+    after = stroked()
+    if not after:
+        return
+    common = max({w for _, w in before}, key=lambda w: sum(1 for _, x in before if x == w))
+    widths = []
+    for r, _w in after:
+        best = max(before, key=lambda t: (t[0] & r).get_area())
+        widths.append(best[1] if (best[0] & r).get_area() > 0 else common)
+    doc = page.parent
+    for xref in page.get_contents():
+        stream = doc.xref_stream(xref)
+        out, last, operands_at, mode, n, shows = [], 0, 0, 0, 0, []
+        for m in _PDF_TOKEN.finditer(stream):
+            tok = m.group()
+            if not tok[:1].isalpha() and tok[:1] not in (b"'", b'"'):
+                continue
+            if tok in (b"BI", b"ID"):  # inline image data cannot be scanned safely
+                shows = []
+                break
+            if tok == b"Tr":
+                try:
+                    mode = int(float(stream[operands_at:m.start()].split()[-1]))
+                except (ValueError, IndexError):
+                    mode = 0
+            elif tok in _SHOW_OPS and mode in _STROKE_MODES:
+                shows.append(operands_at)
+            operands_at = m.end()
+        if not shows:
+            continue
+        for pos in shows:
+            w = widths[n] if len(shows) == len(widths) and n < len(widths) else common
+            out.append(stream[last:pos])
+            out.append(f" {w:.3f} w ".encode())
+            last = pos
+            n += 1
+        out.append(stream[last:])
+        doc.update_stream(xref, b"".join(out))
+
+
 def _write_stroked(doc: pymupdf.Document, page: pymupdf.Page, writer: pymupdf.TextWriter,
                    rgb: tuple[float, float, float], morph: Any, width: float) -> None:
     """Write text filled and outlined (render mode 2) with the given outline width."""
@@ -1575,7 +1636,7 @@ def _apply_page(
             inset = min(r.height * 0.2, 2.0)
             page.add_redact_annot(pymupdf.Rect(r.x0 + 0.2, r.y0 + inset, r.x1 - 0.2, r.y1 - inset), fill=False,
                                   cross_out=False)
-        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+        _redact(page, images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
                               text=pymupdf.PDF_REDACT_TEXT_REMOVE)
 
     for ch in covers:
@@ -2112,11 +2173,11 @@ def _apply_moved_areas(doc: pymupdf.Document, areas: list[dict[str, Any]]) -> di
                       pymupdf.Rect(0, box.y0, box.x0, box.y1), pymupdf.Rect(box.x1, box.y0, w, box.y1)):
                 if r.width > 0 and r.height > 0:
                     sp.add_redact_annot(r, fill=False, cross_out=False)
-            sp.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE,
+            _redact(sp, images=pymupdf.PDF_REDACT_IMAGE_NONE,
                                 graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
                                 text=pymupdf.PDF_REDACT_TEXT_REMOVE)
             page.add_redact_annot(box, fill=False, cross_out=False)
-            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+            _redact(page, images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
                                   graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
                                   text=pymupdf.PDF_REDACT_TEXT_REMOVE)
             target = box + (dx, dy, dx, dy)
@@ -2188,11 +2249,11 @@ def _apply_added_lines(doc: pymupdf.Document, lines: list[dict[str, Any]], resol
             for r in (pymupdf.Rect(0, 0, sp.rect.width, strip.y0), pymupdf.Rect(0, strip.y1, sp.rect.width, height)):
                 if r.height > 0:
                     sp.add_redact_annot(r, fill=False, cross_out=False)
-            sp.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE,
+            _redact(sp, images=pymupdf.PDF_REDACT_IMAGE_NONE,
                                 graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
                                 text=pymupdf.PDF_REDACT_TEXT_REMOVE)
             page.add_redact_annot(strip, fill=False, cross_out=False)
-            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE,
+            _redact(page, images=pymupdf.PDF_REDACT_IMAGE_NONE,
                                   graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
                                   text=pymupdf.PDF_REDACT_TEXT_REMOVE)
             page.show_pdf_page(strip + (0, shift, 0, shift), src, 0, clip=strip)

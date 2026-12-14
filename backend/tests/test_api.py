@@ -746,3 +746,40 @@ def test_old_edits_with_an_outline_are_drawn_clean(client):
     assert res[0].applied
     page = pymupdf.open(stream=out, filetype="pdf")[0]
     assert not [t for t in page.get_texttrace() if t.get("type") in (1, 2)]
+
+
+def _fake_bold_page() -> bytes:
+    """A heading made bold the way Word does it: outlined text with a thin line width set before the text."""
+    d = pymupdf.open()
+    p = d.new_page()
+    p.insert_text((60, 100), "P.J. Oudweg 4", fontname="helv", fontsize=12)
+    name, xref = p.get_fonts()[0][4], p.get_contents()[0]
+    d.update_stream(xref, d.xref_stream(xref) + (
+        f"\nq 0 g 0 G 0.45 w BT /{name} 16 Tf 2 Tr 60 {p.rect.height - 80} Td (Wind Solutions B.V.) Tj ET Q\n").encode())
+    return d.tobytes()
+
+
+def _heading_widths(pdf: bytes) -> list[float]:
+    page = pymupdf.open(stream=pdf, filetype="pdf")[0]
+    return [round(t["linewidth"], 2) for t in page.get_texttrace() if t.get("type") == 1]
+
+
+def test_fake_bold_text_keeps_its_weight_when_the_page_is_edited(client):
+    from app.services import pdf_engine
+
+    data = _fake_bold_page()
+    assert _heading_widths(data) == [0.45]
+    # moving an area with the heading in it
+    moved, res = pdf_engine.apply_changes(data, [{"id": "m", "kind": "move_area", "page": 0, "rect": [55, 62, 240, 104],
+                                                  "dx": 0, "dy": 25, "status": "approved"}])
+    assert res[0].applied and _heading_widths(moved) == [0.45]
+    # editing another line on the same page
+    doc = upload(client, [("fake-bold.pdf", data)])[0]["document"]
+    job = client.post("/api/jobs", json={"kind": "single", "document_ids": [doc["id"]]}).json()
+    base = f"/api/jobs/{job['id']}/items/{job['items'][0]['id']}"
+    r = client.post(f"{base}/changes/region", json={"page": 0, "rect": [58, 88, 200, 104], "new_text": "P.J. Oudweg 6"})
+    assert r.status_code == 200, r.text
+    client.post(f"{base}/changes/decide", json={"status": "approved"})
+    edited = client.get(f"{base}/preview").content
+    assert "Oudweg 6" in pymupdf.open(stream=edited, filetype="pdf")[0].get_text()
+    assert _heading_widths(edited) == [0.45]
