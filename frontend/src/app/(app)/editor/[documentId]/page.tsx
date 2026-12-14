@@ -12,7 +12,7 @@ import type { ApprovalState, Change, ChangeResult, DetectedField, DocumentDetail
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/auth-provider";
 import { ErrorBox, Notice, StatusBadge, ValidationList } from "@/components/common";
-import { ChangeDetail, ChangeList, DecisionBar, changeTitle, moveTitle } from "@/components/editor/change-panels";
+import { ChangeDetail, ChangeList, DecisionBar, changeTitle, moveParts, moveTitle } from "@/components/editor/change-panels";
 import { InlineEditor, MoveBar, ShortcutsDialog, SignatureDialog, StyleControls, downscaleImage, intToHex } from "@/components/editor/page-tools";
 import { changeTone, changesKey, itemApi } from "@/components/editor/item-actions";
 import { CalcNotes, CalculationTable } from "@/components/editor/calculation-table";
@@ -342,8 +342,8 @@ export default function SingleEditorPage() {
     const dx = c.dx || 0, dy = c.dy || 0;
     const rect = resultFor(c.id)?.inserted_rect ?? [c.rect[0] + dx, c.rect[1] + dy, c.rect[2] + dx, c.rect[3] + dy];
     return (
-      <MoveBar ctx={ctx} rect={rect} label={moveTitle(c).replace(" this", "")} dx={dx} dy={dy} busy={busy}
-        onMove={(nx, ny) => run(() => ia.update(c.id, { dx: nx, dy: ny }))} onClose={() => setMoveClosed(c.id)} />
+      <MoveBar ctx={ctx} rect={rect} label={moveTitle(c).replace(" this", "")} parts={moveParts(c)} busy={busy}
+        onMove={(nx, ny, cell) => run(() => ia.update(c.id, cell ? { dx: nx, dy: ny, cell } : { dx: nx, dy: ny }))} onClose={() => setMoveClosed(c.id)} />
     );
   };
 

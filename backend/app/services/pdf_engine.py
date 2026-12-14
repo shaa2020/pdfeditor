@@ -2144,12 +2144,14 @@ def _apply_added_lines(doc: pymupdf.Document, lines: list[dict[str, Any]], resol
                 if not str(cell.get("text", "")).strip():
                     continue
                 r = cell["rect"]
+                cx = ox + float(cell.get("dx") or 0)  # a part of the line can be moved on its own
+                cy = dy + float(cell.get("dy") or 0)
                 inserts.append({
                     "id": f"{ch['id']}-{n}", "kind": "text", "page": page_no, "insert_only": True,
-                    "rect": [r[0] + ox, r[1] + dy, r[2] + ox, r[3] + dy], "new_text": cell["text"], "original_text": "",
-                    "origin": [cell["origin"][0] + ox, cell["origin"][1] + dy], "style": cell["style"],
-                    "align": cell.get("align") or "left", "min_x": cell.get("min_x", r[0] - 50) + ox,
-                    "max_x": cell.get("max_x", r[2] + 50) + ox, "hscale": 1.0,
+                    "rect": [r[0] + cx, r[1] + cy, r[2] + cx, r[3] + cy], "new_text": cell["text"], "original_text": "",
+                    "origin": [cell["origin"][0] + cx, cell["origin"][1] + cy], "style": cell["style"],
+                    "align": cell.get("align") or "left", "min_x": cell.get("min_x", r[0] - 50) + cx,
+                    "max_x": cell.get("max_x", r[2] + 50) + cx, "hscale": 1.0,
                 })
             sub = _apply_page(doc, page_no, inserts, resolver, False, min_font_scale) if inserts else {}
             failed = [r for r in sub.values() if not r.applied]

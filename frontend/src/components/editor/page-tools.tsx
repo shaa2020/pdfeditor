@@ -183,39 +183,48 @@ export function InlineEditor({
 // ---------------------------------------------------------------- move bar
 
 /** Arrow buttons shown on the page under the selected change, to move it. */
-export function MoveBar({ ctx, rect, label, dx, dy, busy, onMove, onClose }: {
+export function MoveBar({ ctx, rect, label, parts, busy, onMove, onClose }: {
   ctx: OverlayContext;
   rect: number[];
   label: string;
-  dx: number;
-  dy: number;
+  /** what can be moved: the whole change, and for an added line each of its parts */
+  parts: { key: string | null; label: string; dx: number; dy: number }[];
   busy?: boolean;
-  onMove: (dx: number, dy: number) => void;
+  onMove: (dx: number, dy: number, part?: string) => void;
   onClose: () => void;
 }) {
   const [step, setStep] = useState(1);
+  const [partKey, setPartKey] = useState<string | null>(null);
   const pos = ctx.toViewport(rect);
-  if (!pos) return null;
+  if (!pos || !parts.length) return null;
+  const part = parts.find((p) => p.key === partKey) ?? parts[0];
+  const { dx, dy } = part;
+  const move = (x: number, y: number) => onMove(x, y, part.key ?? undefined);
   const clamp = (v: number) => Math.max(-200, Math.min(200, Math.round(v * 10) / 10));
-  const nudge = (x: number, y: number) => onMove(clamp(dx + x * step), clamp(dy + y * step));
+  const nudge = (x: number, y: number) => move(clamp(dx + x * step), clamp(dy + y * step));
   const arrows: [string, typeof ArrowUp, number, number][] = [
     ["Move left", ArrowLeft, -1, 0], ["Move up", ArrowUp, 0, -1], ["Move down", ArrowDown, 0, 1], ["Move right", ArrowRight, 1, 0],
   ];
   return (
     <div
-      className="absolute z-30 flex max-w-[calc(100%-8px)] flex-wrap items-center gap-1 rounded-xl border bg-card p-1 shadow-lg max-sm:left-1! max-sm:flex-nowrap"
+      className="absolute z-30 flex max-w-[calc(100%-8px)] flex-wrap items-center gap-1 rounded-xl border bg-card p-1 shadow-lg max-sm:left-1!"
       style={{ left: Math.max(4, pos.left), top: pos.top + pos.height + 6 }}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       role="toolbar"
       aria-label={label}
     >
-      <span className="px-1.5 text-xs font-medium max-sm:hidden">{label}</span>
+      {parts.length > 1 ? (
+        <select aria-label="What to move" className="h-8 max-w-32 rounded-md border bg-background px-1.5 text-xs max-md:h-10 max-sm:w-full max-sm:max-w-none" value={part.key ?? ""}
+          onChange={(e) => setPartKey(e.target.value || null)}>
+          {parts.map((p) => <option key={p.key ?? ""} value={p.key ?? ""}>{p.label}</option>)}
+        </select>
+      ) : <span className="px-1.5 text-xs font-medium max-sm:hidden">{label}</span>}
       {arrows.map(([name, Icon, x, y]) => (
-        <Button key={name} size="icon-sm" variant="outline" className="max-md:size-10" aria-label={name} title={name} disabled={busy} onClick={() => nudge(x, y)}><Icon /></Button>
+        <Button key={name} size="icon-sm" variant="outline" className="shrink-0 max-md:size-10" aria-label={name} title={name} disabled={busy} onClick={() => nudge(x, y)}><Icon /></Button>
       ))}
-      <button type="button" className="rounded-md border px-2 py-1 text-xs tabular-nums max-md:py-2" onClick={() => setStep((s) => (s === 1 ? 5 : 1))} title="Step size">{step} pt</button>
-      {(dx !== 0 || dy !== 0) && <Button size="icon-sm" variant="ghost" className="max-md:size-10" aria-label="Back to the original place" title="Back to the original place" disabled={busy} onClick={() => onMove(0, 0)}><RotateCcw /></Button>}
+      <button type="button" className="shrink-0 whitespace-nowrap rounded-md border px-2 py-1 text-xs tabular-nums max-md:py-2" onClick={() => setStep((s) => (s === 1 ? 5 : 1))} title="Step size">{step} pt</button>
+      {(dx !== 0 || dy !== 0) && <Button size="icon-sm" variant="ghost" className="max-md:size-10" aria-label="Back to the original place" title="Back to the original place" disabled={busy} onClick={() => move(0, 0)}><RotateCcw /></Button>}
       <Button size="icon-sm" variant="ghost" className="max-md:size-10" aria-label="Close" title="Close" onClick={onClose}><X /></Button>
     </div>
   );

@@ -369,7 +369,7 @@ def add_line_change(fields: list[dict[str, Any]], changes: list[dict[str, Any]],
     n = sum(1 for c in changes if c.get("kind") == "add_line" and c.get("status") != "rejected"
             and c.get("page") == model["page"] and abs(float(c.get("cut_y", 0)) - cut) < 1)
     dy = pitch * (n + 1)
-    out_cells = [{"column": c["key"], "text": vals[c["key"]], "rect": c["rect"], "origin": c["origin"],
+    out_cells = [{"column": c["key"], "label": c["label"], "text": vals[c["key"]], "rect": c["rect"], "origin": c["origin"],
                   "style": c["style"], "align": c["align"], "min_x": c["min_x"], "max_x": c["max_x"]}
                  for c in written]
     x0, x1 = min(c["rect"][0] for c in written), max(c["rect"][2] for c in written)

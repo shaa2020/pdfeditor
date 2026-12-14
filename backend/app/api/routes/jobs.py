@@ -457,7 +457,17 @@ def update_change(job_id: uuid.UUID, item_id: uuid.UUID, change_id: str, body: C
     change = next((c for c in changes if c["id"] == change_id), None)
     if not change:
         raise HTTPException(404, "Change not found.")
-    for field, value in body.model_dump(exclude_none=True).items():
+    data = body.model_dump(exclude_none=True)
+    part = data.pop("cell", None)
+    if part is not None:
+        change["cells"] = [dict(c) for c in change.get("cells") or []]
+        cell = next((c for c in change.get("cells") or [] if c.get("column") == part), None)
+        if change.get("kind") != "add_line" or cell is None:
+            raise HTTPException(400, "That part of the line was not found.")
+        for k in ("dx", "dy"):
+            if k in data:
+                cell[k] = data.pop(k)
+    for field, value in data.items():
         if field == "style_override":  # the full override is sent each time; {} means back to the original
             change[field] = {k: v for k, v in value.items() if v is not None} or None
         else:

@@ -261,6 +261,8 @@ export interface Change {
   line_values?: { description: string; quantity: string; unit_price: string; amount: string };
   /** every column of an added line, by its title */
   values?: Record<string, string>;
+  /** the parts of an added line; each can be moved on its own (dx/dy in points) */
+  cells?: { column: string; label?: string; text: string; dx?: number; dy?: number }[];
   style_override?: StyleOverride | null;
   /** "totals" for figures calculated by the totals helper */
   auto?: string;

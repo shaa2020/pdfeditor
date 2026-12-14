@@ -412,6 +412,8 @@ class ChangeUpdateIn(BaseModel):
     mode: Literal["auto", "native", "overlay"] | None = None
     dx: float | None = Field(default=None, ge=-200, le=200)
     dy: float | None = Field(default=None, ge=-200, le=200)
+    # with dx/dy: move only this part (column) of an added line instead of the whole change
+    cell: str | None = Field(default=None, max_length=100)
     font_size: float | None = Field(default=None, ge=0, le=96)
     style_override: StyleOverrideIn | None = None
     rect: list[float] | None = Field(default=None, min_length=4, max_length=4)

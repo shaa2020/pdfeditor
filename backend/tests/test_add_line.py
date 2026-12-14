@@ -247,3 +247,26 @@ def test_added_line_can_be_moved(client):
     after = _words(client.get(f"{base}/preview").content, "Extra")[0]
     assert abs(after[0] - before[0] - 12) < 1.5
     assert abs(after[1] - before[1] + 3) < 1.5
+
+
+def test_one_part_of_an_added_line_can_be_moved(client):
+    _doc, _job_, base = _job(client, make_pieces_and_kg_invoice(), "addline-part.pdf")
+    r = client.post(f"{base}/lines", json={"description": "Extra kip", "quantity": "10", "unit_price": "5"})
+    line = next(c for c in r.json()["changes"] if c["kind"] == "add_line")
+    desc = next(c for c in line["cells"] if c["text"] == "Extra kip")
+    assert desc["label"]
+    pdf = _preview(client, base)
+    extra0, amount0 = _words(pdf, "Extra")[0], _words(pdf, "€50,00")[0]
+
+    r = client.patch(f"{base}/changes/{line['id']}", json={"cell": desc["column"], "dx": 30, "dy": 2})
+    assert r.status_code == 200, r.text
+    moved = next(c for c in r.json()["changes"] if c["id"] == line["id"])
+    assert next(c for c in moved["cells"] if c["column"] == desc["column"])["dx"] == 30
+    assert not moved.get("dx")  # the line itself stayed put
+    pdf = client.get(f"{base}/preview").content
+    extra1, amount1 = _words(pdf, "Extra")[0], _words(pdf, "€50,00")[0]
+    assert abs(extra1[0] - extra0[0] - 30) < 1.5 and abs(extra1[1] - extra0[1] - 2) < 1.5
+    assert abs(amount1[0] - amount0[0]) < 0.5 and abs(amount1[1] - amount0[1]) < 0.5
+
+    bad = client.patch(f"{base}/changes/{line['id']}", json={"cell": "nope", "dx": 1})
+    assert bad.status_code == 400

@@ -159,7 +159,7 @@ export function ChangeDetail({
       </div>
       <div className="text-xs text-muted-foreground">Page {change.page + 1}{change.ocr ? " · OCR text" : ""}{change.confidence != null ? ` · confidence ${Math.round(change.confidence)}%` : ""}</div>
 
-      {!readOnly && <MovePad title={moveTitle(change)} dx={change.dx || 0} dy={change.dy || 0} busy={busy} onMove={(dx, dy) => run(() => ia.update(change.id, { dx, dy }))} />}
+      {!readOnly && <MovePad title={moveTitle(change)} parts={moveParts(change)} busy={busy} onMove={(dx, dy, cell) => run(() => ia.update(change.id, cell ? { dx, dy, cell } : { dx, dy }))} />}
 
       {change.kind === "stamp" && <StampEditor change={change} readOnly={readOnly} onSave={(patch) => run(() => ia.update(change.id, patch))} />}
       {(change.kind === "image" || change.kind === "whiteout") && (
@@ -296,15 +296,30 @@ export function ChangeDetail({
   );
 }
 
+/** The movable parts of a change: the whole thing, plus each column of an added line. */
+export type MovePart = { key: string | null; label: string; dx: number; dy: number };
+export function moveParts(c: Change): MovePart[] {
+  const whole: MovePart = { key: null, label: isAddedLine(c) ? "Whole line" : "All", dx: c.dx || 0, dy: c.dy || 0 };
+  if (!isAddedLine(c) || !c.cells?.length) return [whole];
+  const byText = Object.fromEntries(Object.entries(c.values ?? {}).map(([label, v]) => [v, label]));
+  return [whole, ...c.cells.filter((x) => x.text.trim()).map((x) => ({
+    key: x.column, label: x.label || byText[x.text] || x.column, dx: x.dx || 0, dy: x.dy || 0,
+  }))];
+}
+
 export const moveTitle = (c: Change) =>
   isAddedLine(c) ? "Move this line" : c.kind === "image" ? "Move this image" : c.kind === "stamp" ? "Move this stamp"
     : c.kind === "whiteout" ? "Move this box" : "Move this text";
 
 export const clampOffset = (v: number) => Math.max(-200, Math.min(200, Math.round(v * 10) / 10));
 
-function MovePad({ title, dx, dy, busy, onMove }: { title: string; dx: number; dy: number; busy?: boolean; onMove: (dx: number, dy: number) => void }) {
+function MovePad({ title, parts, busy, onMove }: { title: string; parts: MovePart[]; busy?: boolean; onMove: (dx: number, dy: number, cell?: string) => void }) {
   const [step, setStep] = useState(1);
-  const nudge = (x: number, y: number) => onMove(clampOffset(dx + x * step), clampOffset(dy + y * step));
+  const [partKey, setPartKey] = useState<string | null>(null);
+  const part = parts.find((p) => p.key === partKey) ?? parts[0];
+  const { dx, dy } = part;
+  const move = (x: number, y: number) => onMove(x, y, part.key ?? undefined);
+  const nudge = (x: number, y: number) => move(clampOffset(dx + x * step), clampOffset(dy + y * step));
   const arrow = (label: string, Icon: typeof ArrowUp, x: number, y: number, area: string) => (
     <Button type="button" size="icon" variant="outline" className={cn("size-10", area)} aria-label={label} title={label} disabled={busy} onClick={() => nudge(x, y)}>
       <Icon />
@@ -323,6 +338,19 @@ function MovePad({ title, dx, dy, busy, onMove }: { title: string; dx: number; d
           ))}
         </div>
       </div>
+      {parts.length > 1 && (
+        <div className="space-y-1">
+          <div className="text-xs text-muted-foreground">What to move</div>
+          <div className="flex flex-wrap gap-1" role="group" aria-label="What to move">
+            {parts.map((p) => (
+              <button key={p.key ?? "all"} type="button" aria-pressed={p === part} onClick={() => setPartKey(p.key)}
+                className={cn("rounded-md border px-2.5 py-1.5 text-xs", p === part ? "border-primary bg-primary text-primary-foreground" : "hover:bg-accent")}>
+                {p.label}{p !== part && (p.dx || p.dy) ? " (moved)" : ""}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="flex items-center gap-4">
         <div className="grid grid-cols-3 grid-rows-3 gap-1">
           {arrow("Move up", ArrowUp, 0, -1, "col-start-2 row-start-1")}
@@ -340,7 +368,7 @@ function MovePad({ title, dx, dy, busy, onMove }: { title: string; dx: number; d
             )}
           </div>
           {(dx !== 0 || dy !== 0) && (
-            <Button type="button" size="sm" variant="ghost" className="-ml-2 h-7" disabled={busy} onClick={() => onMove(0, 0)}><RotateCcw /> Reset</Button>
+            <Button type="button" size="sm" variant="ghost" className="-ml-2 h-7" disabled={busy} onClick={() => move(0, 0)}><RotateCcw /> Reset</Button>
           )}
         </div>
       </div>

@@ -20,6 +20,8 @@ export function itemApi(jobId: string, itemId: string) {
       patch: Partial<Pick<Change, "status" | "new_text" | "align" | "mode" | "dx" | "dy" | "rect" | "stamp_color">> & {
         font_size?: number | null;
         style_override?: StyleOverride;
+        /** with dx/dy: move only this part (column) of an added line */
+        cell?: string;
       },
     ) => api.patch<JobItem>(`${base}/changes/${changeId}`, patch),
     insertText: (body: { page: number; x: number; y: number; text: string; font: string; size: number; color: number; bold: boolean; italic: boolean }) =>
