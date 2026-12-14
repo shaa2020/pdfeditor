@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -281,6 +282,14 @@ def _payment_qr(invoice: Invoice, company: Company, seller: dict, credited: Deci
     return {"payload": payload, "pending": False}
 
 
+def _bank_state(invoice: Invoice, company: Company, seller: dict) -> dict:
+    """Which bank details the PDF shows, and whether the business's current ones differ (issued invoices keep theirs)."""
+    on_invoice = {"iban": seller.get("iban"), "bic": seller.get("bic"), "payment_qr": seller.get("payment_qr", True)}
+    current = {"iban": company.iban, "bic": company.bic, "payment_qr": company.payment_qr}
+    return {**on_invoice, "company_iban": company.iban,
+            "outdated": bool(invoice.seller_snapshot) and on_invoice != current}
+
+
 def _invoice_dict(db: Session, invoice: Invoice, related: Invoice | None = None) -> dict:
     customer = invoice.customer
     company = _company(db, invoice.company_id)
@@ -323,6 +332,7 @@ def _invoice_dict(db: Session, invoice: Invoice, related: Invoice | None = None)
         "payments": [{"id": str(p.id), "amount": _m(p.amount, cur), "paid_at": p.paid_at, "method": p.method,
                       "reference": p.reference, "note": p.note} for p in invoice.payments],
         "issued_at": invoice.issued_at, "sent_at": invoice.sent_at,
+        "bank": _bank_state(invoice, company, seller),
         "pay_url": pay_url(invoice), "reminders_sent": invoice.reminders_sent,
         "last_reminder_at": invoice.last_reminder_at,
         "recurring_id": str(invoice.recurring_id) if invoice.recurring_id else None,
@@ -844,6 +854,60 @@ def send_invoice(invoice_id: uuid.UUID, request: Request, db: Session = Depends(
     audit(db, user, "invoice.sent", "invoice", invoice.id, company_id=invoice.company_id,
           details={"recipient": recipient, "provider": "resend", "provider_email_id": email_id},
           summary=f"Sent {invoice.invoice_number} to {recipient}", request=request)
+    db.commit()
+    return _invoice_dict(db, invoice)
+
+
+class BankDetailsIn(BaseModel):
+    iban: str = Field(min_length=15, max_length=40)
+    bic: str | None = Field(None, max_length=11)
+    payment_qr: bool = True
+
+    @field_validator("iban")
+    @classmethod
+    def _iban(cls, v: str) -> str:
+        from app.services.fields import _iban_valid
+
+        v = re.sub(r"[\s.-]", "", v).upper()
+        if not _iban_valid(v):
+            raise ValueError("This IBAN is not valid. Check it against your bank app.")
+        return v
+
+    @field_validator("bic")
+    @classmethod
+    def _bic(cls, v: str | None) -> str | None:
+        v = (v or "").replace(" ", "").upper() or None
+        if v and not re.fullmatch(r"[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?", v):
+            raise ValueError("The BIC is 8 or 11 letters and digits, e.g. ABNANL2A.")
+        return v
+
+
+@router.put("/api/invoices/{invoice_id}/bank-details")
+def set_bank_details(invoice_id: uuid.UUID, request: Request, body: BankDetailsIn | None = None,
+                     db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    """Save the business's bank details and put them on this invoice.
+
+    With no body, copies the business's current bank details onto an issued invoice. Bank details are payment
+    instructions, not part of what was invoiced, so they may be brought up to date while the invoice is unpaid.
+    """
+    invoice = _load(db, invoice_id, lock=True)
+    company = _company(db, invoice.company_id)
+    if body is not None:
+        before = {"iban": company.iban, "bic": company.bic, "payment_qr": company.payment_qr}
+        company.iban, company.bic, company.payment_qr = body.iban, body.bic, body.payment_qr
+        audit(db, user, "company.updated", "company", company.id, company_id=company.id,
+              summary=f"Updated bank details of {company.name}", request=request,
+              details={"changed": {k: [before[k], getattr(company, k)] for k in before
+                                   if before[k] != getattr(company, k)}})
+    if not company.iban:
+        raise HTTPException(422, "Add the business's IBAN first.")
+    if invoice.seller_snapshot:
+        if invoice.status in ("void", "paid", "credited", "converted"):
+            raise HTTPException(409, "This invoice is closed, so its bank details stay as they were.")
+        invoice.seller_snapshot = {**invoice.seller_snapshot, "iban": company.iban, "bic": company.bic,
+                                   "payment_qr": company.payment_qr}
+        audit(db, user, "invoice.bank_details_updated", "invoice", invoice.id, company_id=company.id,
+              summary=f"Put the current bank details on {invoice.invoice_number}", request=request)
     db.commit()
     return _invoice_dict(db, invoice)
 

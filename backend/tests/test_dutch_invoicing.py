@@ -349,3 +349,30 @@ def test_quote_is_numbered_separately_and_converts_to_an_invoice(client):
     assert client.get(f"/api/invoices/{issued['id']}").json()["status"] == "converted"
     summary = client.get("/api/invoices/summary", params={"company_id": company["id"]}).json()
     assert summary["counts"]["quotes_open"] == 0
+
+
+def test_bank_details_can_be_added_from_the_invoice(client):
+    company = _company(client, "Zonder Bank BV", iban=None, bic=None)
+    customer = _customer(client, company)
+    inv = _issue(client, _invoice(client, company, customer))
+    assert inv["bank"]["iban"] is None and inv["bank"]["outdated"] is False
+    assert "NL91" not in _pdf_text(client, inv)
+
+    r = client.put(f"/api/invoices/{inv['id']}/bank-details", json={"iban": "NL00 FAKE 0000 0000 00"})
+    assert r.status_code == 422
+    r = client.put(f"/api/invoices/{inv['id']}/bank-details", json={"iban": "nl91 abna 0417 1643 00", "bic": "abnanl2a"})
+    assert r.status_code == 200, r.text
+    after = r.json()
+    assert after["bank"]["iban"] == "NL91ABNA0417164300" and after["bank"]["outdated"] is False
+    text = _pdf_text(client, after)
+    assert "NL91 ABNA 0417 1643 00" in text and "ABNANL2A" in text
+    assert client.get(f"/api/companies/{company['id']}").json()["iban"] == "NL91ABNA0417164300"
+
+    # an older issued invoice shows it is behind, and catches up without a body
+    other = _issue(client, _invoice(client, company, customer))
+    client.put(f"/api/companies/{company['id']}", json={**client.get(f"/api/companies/{company['id']}").json(),
+                                                        "iban": "DE89370400440532013000", "bic": None})
+    stale = client.get(f"/api/invoices/{other['id']}").json()
+    assert stale["bank"]["outdated"] is True and stale["bank"]["company_iban"] == "DE89370400440532013000"
+    fresh = client.put(f"/api/invoices/{other['id']}/bank-details").json()
+    assert fresh["bank"]["iban"] == "DE89370400440532013000" and fresh["bank"]["outdated"] is False

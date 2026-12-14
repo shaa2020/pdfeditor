@@ -25,8 +25,6 @@ const FIELDS: { key: keyof CompanyInput; label: string; placeholder?: string; sp
   { key: "country", label: "Country", placeholder: "Netherlands" },
   { key: "email", label: "Email", placeholder: "info@company.nl", type: "email" },
   { key: "phone", label: "Phone", placeholder: "+31 20 123 4567" },
-  { key: "iban", label: "IBAN", placeholder: "NL91ABNA0417164300" },
-  { key: "bic", label: "BIC (optional)", placeholder: "ABNANL2A" },
   { key: "website", label: "Website", placeholder: "www.company.nl", span: true },
 ];
 
@@ -62,6 +60,8 @@ export function CompanyFormDialog({
     try {
       const payload = {
         ...Object.fromEntries(FIELDS.map((f) => [f.key, (form[f.key] as string | null | undefined) || null])),
+        iban: form.iban?.replace(/\s/g, "") || null,
+        bic: form.bic?.replace(/\s/g, "") || null,
         name: form.name,
         legal_form: form.legal_form || null,
         rsin: form.rsin?.trim() || null,
@@ -139,11 +139,25 @@ export function CompanyFormDialog({
               <span><span className="font-medium">Registered for the small business scheme (KOR)</span>
                 <span className="block text-xs text-muted-foreground">Invoices then charge no VAT and carry the KOR exemption wording. Only tick this if the Belastingdienst has confirmed your KOR registration.</span></span>
             </label>
-            <label className="flex items-start gap-2.5 rounded-lg border p-3 text-sm sm:col-span-2">
+            <fieldset className="space-y-3 rounded-lg border p-3 sm:col-span-2">
+              <legend className="px-1 text-sm font-medium">Bank details</legend>
+              <p className="text-xs text-muted-foreground">Printed in the payment box of every invoice, with a QR code customers can scan to pay. Without an IBAN, invoices have no payment details.</p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="c-iban">IBAN</Label>
+                  <Input id="c-iban" autoComplete="off" placeholder="NL91 ABNA 0417 1643 00" value={form.iban ?? ""} onChange={(e) => setForm({ ...form, iban: e.target.value.toUpperCase() })} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="c-bic">BIC (optional)</Label>
+                  <Input id="c-bic" autoComplete="off" placeholder="ABNANL2A" value={form.bic ?? ""} onChange={(e) => setForm({ ...form, bic: e.target.value.toUpperCase() })} />
+                </div>
+              </div>
+            <label className="flex items-start gap-2.5 text-sm">
               <input type="checkbox" className="mt-0.5 h-4 w-4" checked={form.payment_qr !== false} onChange={(e) => setForm({ ...form, payment_qr: e.target.checked })} />
               <span><span className="font-medium">Show a payment QR code on invoices</span>
                 <span className="block text-xs text-muted-foreground">Customers scan it with their banking app to pay the amount due to your IBAN, with the invoice number as reference. Needs an IBAN; only for invoices in euros. Not every banking app reads these codes, so your IBAN is always printed as well.</span></span>
             </label>
+            </fieldset>
             <div className="rounded-lg border p-3 text-sm sm:col-span-2">
               <label className="flex items-start gap-2.5">
                 <input type="checkbox" className="mt-0.5 h-4 w-4" checked={!!form.reminders_enabled} onChange={(e) => setForm({ ...form, reminders_enabled: e.target.checked })} />

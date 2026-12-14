@@ -15,6 +15,7 @@ import { Skeleton } from "@/components/ui/misc";
 import { useFetch } from "@/hooks/use-fetch";
 import { api, ApiError, download, shareFile } from "@/lib/api";
 import { RecurringCard } from "@/components/recurring-card";
+import { BankDetailsCard, type BankState } from "@/components/bank-details-card";
 import { KIND_LABEL, PAYMENT_LABEL, useInvoiceDesigns, type ComplianceResult } from "@/lib/invoicing";
 
 type Payment = { id: string; amount: string; paid_at: string; method: string; reference?: string | null; note?: string | null };
@@ -31,7 +32,7 @@ type Invoice = {
   seller: Record<string, string | null>; customer: Record<string, string | null>;
   lines: { id: string; description: string; quantity: string; unit: string; unit_price: string; tax_rate: string; line_subtotal: string; line_tax: string; line_total: string }[];
   payments: Payment[]; issued_at?: string | null; sent_at?: string | null; pay_url?: string | null; updated_at?: string | null;
-  reminders_sent?: number; last_reminder_at?: string | null; recurring_id?: string | null;
+  bank?: BankState; reminders_sent?: number; last_reminder_at?: string | null; recurring_id?: string | null;
 };
 
 function money(value: string, currency: string) {
@@ -70,6 +71,7 @@ function InvoiceDetailContent() {
   const [paymentReference, setPaymentReference] = useState("");
   const [paymentNote, setPaymentNote] = useState("");
   const [checks, setChecks] = useState<ComplianceResult | null>(null);
+  const [pdfVersion, setPdfVersion] = useState(0);
 
   // The checks an invoice must pass before it can be issued (re-run whenever the draft changes).
   useEffect(() => {
@@ -88,7 +90,7 @@ function InvoiceDetailContent() {
       else URL.revokeObjectURL(objectUrl);
     }).catch((e) => active && setPdfError(e instanceof Error ? e.message : "Could not load invoice preview."));
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [invoiceId, invoice?.updated_at, designQuery]);
+  }, [invoiceId, invoice?.updated_at, designQuery, pdfVersion]);
 
   useEffect(() => {
     if (invoice?.balance_due) setPaymentAmount(invoice.balance_due);
@@ -206,6 +208,8 @@ function InvoiceDetailContent() {
           </CardContent></Card>
         </div>
         <aside className="space-y-5">
+          {payable && invoice.bank && !["void", "paid", "credited"].includes(invoice.status) && (!invoice.bank.iban || invoice.bank.outdated) &&
+            <BankDetailsCard invoiceId={invoice.id} bank={invoice.bank} issued={issued} canEdit={can("editor")} currency={invoice.currency} onSaved={() => { void reload(); setPdfVersion((v) => v + 1); }} />}
           <Card><CardHeader><CardTitle>Amounts</CardTitle></CardHeader><CardContent className="space-y-2.5 text-sm">
             {Number(invoice.discount_total) !== 0 && <div className="flex justify-between"><span className="text-muted-foreground">Discount included</span><span>{money(String(-Number(invoice.discount_total)), invoice.currency)}</span></div>}
             <div className="flex justify-between"><span className="text-muted-foreground">Subtotal excl. VAT</span><span>{money(invoice.subtotal, invoice.currency)}</span></div>
@@ -247,6 +251,8 @@ function InvoiceDetailContent() {
               {can("editor") && <Button size="sm" variant="outline" className="mt-2" loading={busy} onClick={() => runAction(async () => { await api.post(`/invoices/${invoice.id}/remind`); toast.success("Reminder sent"); })}><BellRing /> Send a reminder now</Button>}
             </div>
           </CardContent></Card>}
+          {payable && invoice.bank?.iban && !invoice.bank.outdated && !["void", "paid", "credited"].includes(invoice.status) &&
+            <BankDetailsCard invoiceId={invoice.id} bank={invoice.bank} issued={issued} canEdit={can("editor")} currency={invoice.currency} onSaved={() => { void reload(); setPdfVersion((v) => v + 1); }} />}
           {payable && issued && invoice.status !== "void" && <RecurringCard invoiceId={invoice.id} canEdit={can("editor")} />}
           {invoice.recurring_id && <p className="px-1 text-xs text-muted-foreground">Made automatically by a repeating invoice.</p>}
           <Card><CardHeader><CardTitle>From and to</CardTitle></CardHeader><CardContent className="grid gap-4 text-sm">
