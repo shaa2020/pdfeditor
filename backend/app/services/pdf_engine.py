@@ -1607,6 +1607,11 @@ def _apply_page(
                 writer.append(at, ch["new_text"], font=fi["font"], fontsize=plan["size"])
                 morph = (at, pymupdf.Matrix(plan["hscale"], 1)) if plan["hscale"] != 1.0 else None
                 stroke = _style_from_dict(ch.get("style")).stroke
+                face = fi["font"]
+                if getattr(face, "is_bold", False) or re.search(_WEIGHT_RE, face.name or ""):
+                    stroke = 0.0  # a bold face is already heavy: an outline on top only smudges it
+                else:  # a regular face made bold by an outline: keep it, but never thicker than a clean bold
+                    stroke = min(stroke, float((ch.get("style") or {}).get("size") or plan["size"]) * 0.035)
                 if stroke > 0:  # fake bold: outline the glyphs as the original did
                     style_size = float((ch.get("style") or {}).get("size") or plan["size"]) or plan["size"]
                     _write_stroked(doc, page, writer, plan["rgb"], morph, stroke * plan["size"] / style_size)

@@ -24,6 +24,7 @@ from app.schemas import (
     VersionOut,
 )
 from app.services import documents as doc_service
+from app.services import editing
 from app.services import ocr as ocr_service
 from app.services import pdf_engine
 from app.services.audit import audit
@@ -566,6 +567,42 @@ def save_table_columns(document_id: uuid.UUID, body: TableColumnsIn, request: Re
           summary=f"Set the line-item columns for {company.name}: "
                   + ", ".join(f"{k} = {ROLE_NAMES[v]}" for k, v in columns.items()),
           details={"columns": columns, "document_id": str(doc.id), "lines_found": lines}, request=request)
+    db.commit()
+    return detail(db, doc)
+
+
+@router.post("/{document_id}/versions/{version_id}/redo", response_model=DocumentDetail)
+def redo_version(document_id: uuid.UUID, version_id: uuid.UUID, request: Request, db: Session = Depends(get_db),
+                 user: User = Depends(require_role("editor"))):
+    """Apply an edited version's changes again to the PDF it was made from, with today's text drawing.
+
+    The result is a new version; the old one stays in the history.
+    """
+    doc = get_document_or_404(db, document_id)
+    v = next((x for x in doc.versions if x.id == version_id), None)
+    if not v:
+        raise HTTPException(404, "Version not found.")
+    if v.id != doc.current_version_id:
+        raise HTTPException(400, "Only the current version can be saved again.")
+    parent = next((x for x in doc.versions if x.id == v.based_on_version_id), None)
+    approved = [c for c in v.changes or [] if c.get("status") == "approved"]
+    if v.kind != "edited" or not parent or not approved:
+        raise HTTPException(400, "This version was not made in the editor, so there is nothing to apply again.")
+    try:
+        out, results = pdf_engine.apply_changes(doc_service.read_version(parent), editing.with_assets(approved),
+                                                min_font_scale=get_settings().min_font_scale)
+    except Exception as exc:
+        raise HTTPException(422, f"The edits could not be applied again: {exc}")
+    if not any(r.applied for r in results):
+        raise HTTPException(422, "None of the edits could be applied again.")
+    new = doc_service.create_version(
+        db, doc, out, kind="edited", user=user, changes=approved, results=[r.to_dict() for r in results],
+        rules=v.rules_applied, note=f"Version {v.version_number} saved again with the latest fixes",
+        job_id=v.job_id, based_on=parent.id, approvals=v.approvals, calculation=v.calculation)
+    doc_service.refresh_analysis(db, doc, new, out)
+    audit(db, user, "document.edited", "document", doc.id, company_id=doc.company_id,
+          summary=f"Saved version {v.version_number} of {doc.filename} again (new version {new.version_number})",
+          request=request)
     db.commit()
     return detail(db, doc)
 

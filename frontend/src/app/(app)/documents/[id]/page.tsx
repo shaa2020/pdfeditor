@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { ArrowLeft, ArrowLeftRight, Calculator, ChevronDown, Columns2, Diff, Download, Eye, FilePen, GitCompareArrows, History, ListChecks, RotateCcw, ScanLine, ShieldCheck, SplitSquareHorizontal, UserCheck } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, Calculator, RefreshCw, ChevronDown, Columns2, Diff, Download, Eye, FilePen, GitCompareArrows, History, ListChecks, RotateCcw, ScanLine, ShieldCheck, SplitSquareHorizontal, UserCheck } from "lucide-react";
 import { useFetch } from "@/hooks/use-fetch";
 import { api, download, fileUrl, qs } from "@/lib/api";
 import { driveOcr } from "@/lib/ocr";
@@ -29,6 +29,7 @@ export default function DocumentDetailPage() {
   const { can } = useAuth();
   const { data: doc, error, reload } = useFetch<DocumentDetail>(`/documents/${id}`);
   const [restore, setRestore] = useState<Version | null>(null);
+  const [redo, setRedo] = useState<Version | null>(null);
   const [tab, setTab] = useState("preview");
   const [pair, setPair] = useState<{ a: string; b: string } | null>(null);
   const compareVersions = (a: string, b: string) => {
@@ -83,6 +84,9 @@ export default function DocumentDetailPage() {
           <>
             <Button variant="outline" onClick={() => download(fileUrl(doc.id, { which: "original", download: true }), doc.filename).catch((e) => toast.error(e.message))}><Download /> Original</Button>
             {doc.is_edited && <Button variant="outline" onClick={() => download(fileUrl(doc.id, { download: true }), doc.filename).catch((e) => toast.error(e.message))}><Download /> Edited</Button>}
+            {can("editor") && current?.kind === "edited" && current.based_on_version_id && (
+              <Button variant="outline" onClick={() => setRedo(current)} title="Apply the same edits again to the original, with the latest fixes"><RefreshCw /> Re-save with fixes</Button>
+            )}
             {can("editor") && doc.needs_ocr && !doc.ocr_done && (doc.status !== "analysing" || isStaleAnalysis(doc) || ocrBusy) && (
               <Button variant="outline" loading={ocrBusy} onClick={() => runOcr(true)}>
                 <ScanLine /> {ocrBusy ? (ocr!.total ? `OCR page ${Math.min(ocr!.done + 1, ocr!.total)} of ${ocr!.total}…` : "Running OCR…") : isStaleAnalysis(doc) ? "Retry OCR" : "Run OCR"}
@@ -214,6 +218,9 @@ export default function DocumentDetailPage() {
                       {can("editor") && v.id !== doc.current_version_id && (
                         <Button size="sm" variant="outline" onClick={() => setRestore(v)}><RotateCcw /> Restore</Button>
                       )}
+                      {can("editor") && v.id === doc.current_version_id && v.kind === "edited" && v.based_on_version_id && (
+                        <Button size="sm" variant="outline" onClick={() => setRedo(v)} title="Apply the same edits again, with the latest fixes"><RefreshCw /> Re-save with fixes</Button>
+                      )}
                     </div>
                   </li>
                 ))}
@@ -227,6 +234,22 @@ export default function DocumentDetailPage() {
         </TabsContent>
       </Tabs>
 
+      <ConfirmDialog
+        open={!!redo}
+        onOpenChange={(o) => !o && setRedo(null)}
+        title={`Re-save version ${redo?.version_number} with the latest fixes?`}
+        description="The same edits are applied again to the PDF they were made on, with today's improvements (for example cleaner bold text). This creates a new version; the current one stays in the history."
+        confirmLabel="Re-save"
+        onConfirm={async () => {
+          try {
+            await api.post(`/documents/${doc.id}/versions/${redo!.id}/redo`);
+            toast.success("Saved again with the latest fixes");
+            reload(true);
+          } catch (e) {
+            toast.error(e instanceof Error ? e.message : "Could not save again");
+          }
+        }}
+      />
       <ConfirmDialog
         open={!!restore}
         onOpenChange={(o) => !o && setRestore(null)}

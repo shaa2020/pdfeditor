@@ -703,3 +703,46 @@ def test_editing_bold_text_does_not_add_an_outline(client):
     page = pymupdf.open(stream=client.get(f"{base}/preview").content, filetype="pdf")[0]
     assert "Wind Solutions BV" in page.get_text()
     assert not [t for t in page.get_texttrace() if t.get("type") in (1, 2)]  # filled only, never outlined
+
+
+def test_a_saved_edit_can_be_saved_again(client):
+    pdf = pymupdf.open()
+    pdf.new_page().insert_text((60, 80), "Wind Solutions B.V.", fontname="hebo", fontsize=16)
+    doc = upload(client, [("redo.pdf", pdf.tobytes())])[0]["document"]
+    job = client.post("/api/jobs", json={"kind": "single", "document_ids": [doc["id"]]}).json()
+    base = f"/api/jobs/{job['id']}/items/{job['items'][0]['id']}"
+    client.post(f"{base}/changes/region", json={"page": 0, "rect": [58, 64, 240, 84], "new_text": "Wind Solutions BV"})
+    client.post(f"{base}/changes/decide", json={"status": "approved"})
+    assert client.post(f"{base}/commit").status_code == 200
+    versions = client.get(f"/api/documents/{doc['id']}/versions").json()
+    edited = max(versions, key=lambda v: v["version_number"])
+    assert client.post(f"/api/documents/{doc['id']}/versions/{versions[-1]['id'] if versions[-1]['kind'] == 'original' else versions[0]['id']}/redo").status_code == 400
+    r = client.post(f"/api/documents/{doc['id']}/versions/{edited['id']}/redo")
+    assert r.status_code == 200, r.text
+    versions = client.get(f"/api/documents/{doc['id']}/versions").json()
+    newest = max(versions, key=lambda v: v["version_number"])
+    assert newest["version_number"] == edited["version_number"] + 1 and newest["kind"] == "edited"
+    data = client.get(f"/api/documents/{doc['id']}/file").content
+    page = pymupdf.open(stream=data, filetype="pdf")[0]
+    assert "Wind Solutions BV" in page.get_text()
+    assert not [t for t in page.get_texttrace() if t.get("type") in (1, 2)]
+
+
+def test_old_edits_with_an_outline_are_drawn_clean(client):
+    """Edits saved before the fix carry an outline width; a bold face is never outlined on top."""
+    from app.services import pdf_engine
+
+    pdf = pymupdf.open()
+    pdf.new_page().insert_text((60, 80), "Wind Solutions B.V.", fontname="hebo", fontsize=16)
+    data = pdf.tobytes()
+    doc = upload(client, [("old.pdf", data)])[0]["document"]
+    job = client.post("/api/jobs", json={"kind": "single", "document_ids": [doc["id"]]}).json()
+    base = f"/api/jobs/{job['id']}/items/{job['items'][0]['id']}"
+    ch = client.post(f"{base}/changes/region", json={"page": 0, "rect": [58, 64, 240, 84], "new_text": "Wind Solutions BV"}).json()["changes"][-1]
+    ch = {**ch, "status": "approved", "mode": "overlay", "style": {**ch["style"], "stroke": 1.5}}
+    ch.pop("runs", None)
+    ch.pop("rows", None)
+    out, res = pdf_engine.apply_changes(data, [ch])
+    assert res[0].applied
+    page = pymupdf.open(stream=out, filetype="pdf")[0]
+    assert not [t for t in page.get_texttrace() if t.get("type") in (1, 2)]
