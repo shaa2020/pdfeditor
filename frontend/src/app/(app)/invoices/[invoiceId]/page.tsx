@@ -15,6 +15,9 @@ import { Skeleton } from "@/components/ui/misc";
 import { useFetch } from "@/hooks/use-fetch";
 import { api, ApiError, download, shareFile } from "@/lib/api";
 import { RecurringCard } from "@/components/recurring-card";
+import { CompanyFormDialog } from "@/components/company-form";
+import { CustomerEditDialog } from "@/components/customer-form";
+import type { Company } from "@/lib/types";
 import { BankDetailsCard, type BankState } from "@/components/bank-details-card";
 import { KIND_LABEL, PAYMENT_LABEL, useInvoiceDesigns, type ComplianceResult } from "@/lib/invoicing";
 
@@ -72,6 +75,9 @@ function InvoiceDetailContent() {
   const [paymentNote, setPaymentNote] = useState("");
   const [checks, setChecks] = useState<ComplianceResult | null>(null);
   const [pdfVersion, setPdfVersion] = useState(0);
+  const [checksVersion, setChecksVersion] = useState(0);
+  const [fixing, setFixing] = useState<"company" | "customer" | null>(null);
+  const { data: companyRecord, reload: reloadCompany } = useFetch<Company>(invoice && fixing === "company" ? `/companies/${invoice.company_id}` : null);
 
   // The checks an invoice must pass before it can be issued (re-run whenever the draft changes).
   useEffect(() => {
@@ -79,7 +85,7 @@ function InvoiceDetailContent() {
     if (invoiceId && invoice?.status === "draft") api.get<ComplianceResult>(`/invoices/${invoiceId}/compliance`)
       .then((r) => active && setChecks(r)).catch(() => active && setChecks(null));
     return () => { active = false; };
-  }, [invoiceId, invoice?.status, invoice?.updated_at]);
+  }, [invoiceId, invoice?.status, invoice?.updated_at, checksVersion]);
 
   useEffect(() => {
     let active = true;
@@ -188,13 +194,10 @@ function InvoiceDetailContent() {
             {invoice.document_kind === "proforma" && <p className="text-sm text-muted-foreground sm:col-span-4">A pro forma is not an invoice: the customer can&apos;t reclaim VAT on it and it is not booked as revenue. Convert it into an invoice once the deal is final.</p>}
           </CardContent></Card>
           {invoice.status === "draft" && checks && <Card><CardHeader><CardTitle>Checks before issuing</CardTitle></CardHeader><CardContent className="space-y-2">
-            <NoticeGroup items={[
-              ...checks.errors.map((f) => ({ variant: "error" as const, message: f.message, key: f.code + f.message })),
-              ...checks.warnings.map((f) => ({ variant: "warning" as const, message: f.message, key: f.code + f.message })),
-            ]} />
+            {blocking > 0 && <Notice variant="error">This can&apos;t be issued yet: {blocking === 1 ? "1 thing" : `${blocking} things`} to fix. They&apos;re listed by the Issue button, each with a button to fix it.</Notice>}
+            <NoticeGroup items={checks.warnings.map((f) => ({ variant: "warning" as const, message: f.message, key: f.code + f.message }))} />
             {checks.ok && !checks.warnings.length && <Notice variant="success">Everything Dutch law requires on this document is present.</Notice>}
             {checks.ok && checks.warnings.length > 0 && <p className="text-xs text-muted-foreground">Warnings don&apos;t block issuing, but check them first.</p>}
-            {blocking > 0 && <p className="text-xs text-muted-foreground">Fix the {blocking === 1 ? "item" : `${blocking} items`} in red to issue. Business details are under Companies; the rest is in Edit draft.</p>}
           </CardContent></Card>}
           <Card><CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0"><CardTitle>Invoice PDF</CardTitle>
             {designs && <label className="flex items-center gap-2 text-sm text-muted-foreground">Design
@@ -223,6 +226,20 @@ function InvoiceDetailContent() {
               <div className="flex justify-between"><span className="text-muted-foreground">Paid</span><span>{money(invoice.paid_total, invoice.currency)}</span></div>
               <div className="flex justify-between border-t pt-2.5 text-base font-semibold"><span>Balance due</span><span>{money(invoice.balance_due, invoice.currency)}</span></div>
             </>}
+            {invoice.status === "draft" && blocking > 0 && checks && <div className="mt-3 space-y-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3" role="alert">
+              <p className="font-medium text-destructive">Fix {blocking === 1 ? "this" : `these ${blocking} things`} to issue</p>
+              <ul className="space-y-2.5">
+                {checks.errors.map((f) => {
+                  const where = f.field === "company" ? "company" : f.field === "customer" ? "customer" : "draft";
+                  return <li key={f.code + f.message} className="space-y-1.5">
+                    <p className="text-sm">{f.message}</p>
+                    {can("editor") && (where === "draft"
+                      ? <Button size="sm" variant="outline" asChild><Link href={`/invoices/${invoice.id}/edit`}><Pencil /> Fix in the draft</Link></Button>
+                      : <Button size="sm" variant="outline" onClick={() => setFixing(where)}><Pencil /> {where === "company" ? "Edit business details" : "Edit customer"}</Button>)}
+                  </li>;
+                })}
+              </ul>
+            </div>}
             {invoice.status === "draft" && <Button className="mt-3 w-full" onClick={() => runAction(() => api.post(`/invoices/${invoice.id}/issue`))} loading={busy} disabled={blocking > 0}><Check /> Issue {title}</Button>}
             {can("admin") && invoice.status !== "draft" && !["paid", "void", "credited", "converted"].includes(invoice.status) && <Button className="mt-3 w-full" variant="outline" onClick={() => { if (window.confirm("Void this invoice? The issued record will remain in history.")) void runAction(() => api.post(`/invoices/${invoice.id}/void`)); }} loading={busy}><Ban /> Void invoice</Button>}
           </CardContent></Card>
@@ -267,6 +284,10 @@ function InvoiceDetailContent() {
           </CardContent></Card>}
         </aside>
       </div>
+      <CompanyFormDialog open={fixing === "company" && !!companyRecord} onOpenChange={(o) => !o && setFixing(null)} company={companyRecord}
+        onSaved={() => { void reloadCompany(); void reload(); setChecksVersion((v) => v + 1); setPdfVersion((v) => v + 1); }} />
+      <CustomerEditDialog customerId={invoice.customer_id} open={fixing === "customer"} onOpenChange={(o) => !o && setFixing(null)}
+        onSaved={() => { void reload(); setChecksVersion((v) => v + 1); setPdfVersion((v) => v + 1); }} />
     </div>
   );
 }

@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/misc";
 import { useFetch } from "@/hooks/use-fetch";
+import { CustomerEditDialog } from "@/components/customer-form";
 import { api } from "@/lib/api";
 import type { Company } from "@/lib/types";
 
@@ -19,6 +20,7 @@ function CustomersContent() {
   const [companyId, setCompanyId] = useState("");
   const [search, setSearch] = useState("");
   const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({ name: "", legal_name: "", email: "", tax_number: "", address: "", postal_code: "", city: "", country: "", phone: "", notes: "", is_business: true });
@@ -89,9 +91,13 @@ function CustomersContent() {
       <div className="divide-y">{visible.map((x) => <div key={x.id} className="grid gap-2 px-4 py-3.5 sm:grid-cols-[1.4fr_1fr_0.8fr_0.8fr_auto] sm:items-center sm:gap-3">
         <div className="min-w-0"><p className="truncate text-sm font-medium">{x.legal_name || x.name}</p><p className="truncate text-xs text-muted-foreground">{[x.legal_name ? x.name : null, x.is_business ? null : "Consumer"].filter(Boolean).join(" · ")}</p></div>
         <p className="truncate text-sm text-muted-foreground">{x.email || "—"}</p><p className="text-sm text-muted-foreground">{x.tax_number || "—"}</p><p className="text-sm text-muted-foreground">{x.country || "—"}</p>
-        <Button size="sm" variant="outline" disabled={busy || x.is_archived} onClick={() => archive(x)}>{x.is_archived ? "Archived" : "Archive"}</Button>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={() => setEditing(x.id)}>Edit</Button>
+          <Button size="sm" variant="outline" disabled={busy || x.is_archived} onClick={() => archive(x)}>{x.is_archived ? "Archived" : "Archive"}</Button>
+        </div>
       </div>)}</div>
     </div>}
+    <CustomerEditDialog customerId={editing} open={!!editing} onOpenChange={(o) => !o && setEditing(null)} onSaved={() => reload()} />
   </div>;
 }
 

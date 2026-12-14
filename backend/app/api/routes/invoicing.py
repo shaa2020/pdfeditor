@@ -80,6 +80,14 @@ def create_customer(body: CustomerCreate, request: Request, db: Session = Depend
     return _customer_dict(row)
 
 
+@router.get("/api/invoice-customers/{customer_id}")
+def get_customer(customer_id: uuid.UUID, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    row = db.get(InvoiceCustomer, customer_id)
+    if not row:
+        raise HTTPException(404, "Customer not found.")
+    return _customer_dict(row)
+
+
 @router.patch("/api/invoice-customers/{customer_id}")
 def update_customer(customer_id: uuid.UUID, body: CustomerUpdate, request: Request, db: Session = Depends(get_db),
                     user: User = Depends(require_role("editor"))):
