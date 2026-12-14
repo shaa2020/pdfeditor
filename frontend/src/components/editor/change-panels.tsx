@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Calculator, Check, CheckCheck, Eraser, Image as ImageIcon, ListPlus, RotateCcw, Stamp, Square, Trash2, Type, UserCheck, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Calculator, Check, CheckCheck, Eraser, Image as ImageIcon, ListPlus, Move, RotateCcw, Stamp, Square, Trash2, Type, UserCheck, X } from "lucide-react";
 import type { Change, ChangeResult, JobItem, StampColor, StyleOverride } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ import { StyleControls } from "./page-tools";
 
 const SOURCE_LABEL: Record<string, string> = {
   field: "Field", rule: "Rule", manual: "Selected text", find_replace: "Find & replace", insert: "Added text",
-  whiteout: "White-out", stamp: "Stamp", image: "Image", add_line: "New line",
+  whiteout: "White-out", stamp: "Stamp", image: "Image", add_line: "New line", move_area: "Moved area",
 };
 const isGraphic = (c: Change) => !!c.kind && c.kind !== "text" && c.kind !== "add_line";
 const isAddedLine = (c: Change) => c.kind === "add_line";
@@ -31,6 +31,7 @@ function KindIcon({ change }: { change: Change }) {
   if (change.kind === "image") return <ImageIcon className={cls} />;
   if (change.kind === "stamp") return <Stamp className={cls} />;
   if (change.kind === "whiteout") return <Square className={cls} />;
+  if (change.kind === "move_area") return <Move className={cls} />;
   if (change.kind === "add_line") return <ListPlus className={cls} />;
   if (change.auto === "totals") return <Calculator className={cls} />;
   if (change.source === "insert") return <Type className={cls} />;
@@ -92,7 +93,7 @@ export function ChangeList({
                 {isAddedLine(c) ? (
                   <span className="max-w-full truncate rounded bg-success/12 px-1 text-success">+ {lineSummary(c)}</span>
                 ) : isGraphic(c) ? (
-                  <div className="text-muted-foreground">{c.kind === "whiteout" ? "Area covered" : c.kind === "stamp" ? `“${c.new_text}”` : c.cover ? "Replaces what is underneath" : "Placed on top"}</div>
+                  <div className="text-muted-foreground">{c.kind === "move_area" ? (c.dx || c.dy ? "Everything in the box moved" : "Not moved yet") : c.kind === "whiteout" ? "Area covered" : c.kind === "stamp" ? `“${c.new_text}”` : c.cover ? "Replaces what is underneath" : "Placed on top"}</div>
                 ) : c.source === "insert" ? (
                   <span className="max-w-full truncate rounded bg-success/12 px-1 text-success">+ {c.new_text}</span>
                 ) : (
@@ -162,7 +163,10 @@ export function ChangeDetail({
       {!readOnly && <MovePad title={moveTitle(change)} parts={moveParts(change)} busy={busy} onMove={(dx, dy, cell) => run(() => ia.update(change.id, cell ? { dx, dy, cell } : { dx, dy }))} />}
 
       {change.kind === "stamp" && <StampEditor change={change} readOnly={readOnly} onSave={(patch) => run(() => ia.update(change.id, patch))} />}
-      {(change.kind === "image" || change.kind === "whiteout") && (
+      {change.kind === "move_area" && (
+        <p className="text-sm text-muted-foreground">Everything inside the box (text, lines and pictures) is cut out and drawn again where you move it. Use the arrows above.</p>
+      )}
+            {(change.kind === "image" || change.kind === "whiteout") && (
         <p className="text-sm text-muted-foreground">
           {change.kind === "whiteout" ? "Everything inside this box is covered with the page background, and text under it is removed." : change.cover ? "The image replaces what was underneath (for example an old logo)." : "The image is placed on top of the page."}
           {" "}Use the arrows above to move it.
@@ -242,7 +246,7 @@ export function ChangeDetail({
           ) : (
             <div className="space-y-0.5 text-muted-foreground">
               <div>Method: <span className="text-foreground">{result.mode_used === "native" ? "Native text replacement" : "Overlay"}</span></div>
-              <div>Font: <span className="text-foreground">{result.font_used}{result.final_size ? ` · ${result.final_size}pt` : ""}</span>{result.font_substituted && <Badge variant="warning" className="ml-1">substituted</Badge>}</div>
+{result.font_used &&               <div>Font: <span className="text-foreground">{result.font_used}{result.final_size ? ` · ${result.final_size}pt` : ""}</span>{result.font_substituted && <Badge variant="warning" className="ml-1">substituted</Badge>}</div>}
               <div>Verification: {result.verified ? <span className="text-success">no unrelated text changed</span> : <span className="text-destructive">needs manual review</span>}</div>
             </div>
           )}
@@ -309,7 +313,7 @@ export function moveParts(c: Change): MovePart[] {
 
 export const moveTitle = (c: Change) =>
   isAddedLine(c) ? "Move this line" : c.kind === "image" ? "Move this image" : c.kind === "stamp" ? "Move this stamp"
-    : c.kind === "whiteout" ? "Move this box" : "Move this text";
+    : c.kind === "whiteout" ? "Move this box" : c.kind === "move_area" ? "Move this area" : "Move this text";
 
 export const clampOffset = (v: number) => Math.max(-200, Math.min(200, Math.round(v * 10) / 10));
 

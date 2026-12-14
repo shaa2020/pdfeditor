@@ -27,6 +27,7 @@ export function itemApi(jobId: string, itemId: string) {
     insertText: (body: { page: number; x: number; y: number; text: string; font: string; size: number; color: number; bold: boolean; italic: boolean }) =>
       api.post<JobItem>(`${base}/changes/insert-text`, body),
     whiteout: (page: number, rect: number[]) => api.post<JobItem>(`${base}/changes/whiteout`, { page, rect }),
+    moveArea: (page: number, rect: number[]) => api.post<JobItem>(`${base}/changes/move-area`, { page, rect }),
     stamp: (page: number, rect: number[], text: string, color: StampColor) =>
       api.post<JobItem>(`${base}/changes/stamp`, { page, rect, text, color }),
     image: (page: number, rect: number[], dataUrl: string, opts: { cover?: boolean; label?: string } = {}) =>

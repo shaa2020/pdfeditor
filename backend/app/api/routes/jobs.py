@@ -554,6 +554,18 @@ def add_whiteout(job_id: uuid.UUID, item_id: uuid.UUID, body: GraphicIn, db: Ses
     return _append(db, item, change)
 
 
+@router.post("/{job_id}/items/{item_id}/changes/move-area", response_model=JobItemOut)
+def add_move_area(job_id: uuid.UUID, item_id: uuid.UUID, body: GraphicIn, db: Session = Depends(get_db),
+                  _: User = Depends(require_role("editor"))):
+    """Pick up everything inside a box so it can be moved with dx/dy."""
+    item = _editable_item(db, job_id, item_id)
+    try:
+        change = editing.change_graphic(item, "move_area", body.page, body.rect)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return _append(db, item, change)
+
+
 @router.post("/{job_id}/items/{item_id}/changes/stamp", response_model=JobItemOut)
 def add_stamp(job_id: uuid.UUID, item_id: uuid.UUID, body: StampIn, db: Session = Depends(get_db),
               _: User = Depends(require_role("editor"))):

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { ArrowLeft, Calculator, ListPlus, CheckCircle2, ChevronDown, Columns2, Columns3, GitCompareArrows, Send, ShieldAlert, ShieldCheck, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, ImagePlus, Keyboard, Maximize2, Minimize2, MoveHorizontal, PenLine, Redo2, Square, Stamp, Undo2, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type, X } from "lucide-react";
+import { ArrowLeft, Calculator, ListPlus, CheckCircle2, ChevronDown, Columns2, Columns3, GitCompareArrows, Send, ShieldAlert, ShieldCheck, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, ImagePlus, Keyboard, Maximize2, Minimize2, MoveHorizontal, Move, PenLine, Redo2, Square, Stamp, Undo2, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type, X } from "lucide-react";
 import { api, download, fileUrl } from "@/lib/api";
 import { isStaleAnalysis } from "@/lib/format";
 import { driveOcr } from "@/lib/ocr";
@@ -39,7 +39,7 @@ type Selection =
   | null;
 
 /** Page tools: drag to select text, click to add text, drag to white-out or place an image/stamp. */
-type Tool = "area" | "text" | "whiteout" | "stamp" | "image";
+type Tool = "area" | "move" | "text" | "whiteout" | "stamp" | "image";
 type PendingGraphic =
   | { kind: "stamp"; text: string; color: StampColor }
   | { kind: "image"; dataUrl: string; aspect: number; label: string; cover: boolean };
@@ -449,9 +449,18 @@ export default function SingleEditorPage() {
     if (!split && single === "preview") setSingle("original");
     setTool((cur) => (cur === t && t !== "image" && t !== "stamp" ? null : t));
   };
+  // pick up everything in a box, then move it with the arrows
+  const startMove = async (p: number, rect: number[]) => {
+    if (!ia) return;
+    const before = new Set(changes.map((c) => c.id));
+    const it = await run(() => ia.moveArea(p, rect), "Area picked up. Use the arrows to move it");
+    const created = it?.changes.find((c) => !before.has(c.id));
+    if (created) { setSelection({ kind: "change", id: created.id }); setMoveClosed(null); }
+  };
   const placeGraphic = async (p: number, rect: number[]) => {
     if (!ia) return;
-    if (tool === "whiteout") await run(() => ia.whiteout(p, rect), "White-out added. Review it before saving");
+    if (tool === "move") await startMove(p, rect);
+    else if (tool === "whiteout") await run(() => ia.whiteout(p, rect), "White-out added. Review it before saving");
     else if (tool === "stamp" && placing?.kind === "stamp") await run(() => ia.stamp(p, rect, placing.text, placing.color), "Stamp added. Review it before saving");
     else if (tool === "image" && placing?.kind === "image") await run(() => ia.image(p, rect, placing.dataUrl, { cover: placing.cover, label: placing.label }), `${placing.label} added. Review it before saving`);
     setPlacing(null);
@@ -474,6 +483,7 @@ export default function SingleEditorPage() {
   };
   const toolHint: Record<Tool, string> = {
     area: "Drag a box over the text you want to replace.",
+    move: "Drag a box around what you want to move.",
     text: "Click where the new text should start.",
     whiteout: "Drag a box over what you want to hide. Text under it is removed.",
     stamp: `Click or drag where the “${placing?.kind === "stamp" ? placing.text : ""}” stamp should go.`,
@@ -569,6 +579,7 @@ export default function SingleEditorPage() {
         case "t": startTool("text"); break;
         case "s": startTool("area"); break;
         case "w": startTool("whiteout"); break;
+        case "m": startTool("move"); break;
         case "?": setShortcutsOpen(true); break;
         default:
           return;
@@ -652,6 +663,7 @@ export default function SingleEditorPage() {
         <>
           <div className="mx-1 h-5 w-px bg-border" />
           {toolBtn("area", Crop, "Select area", "Drag over text to replace it", "S")}
+          {toolBtn("move", Move, "Move", "Drag a box around any part of the page to move it", "M")}
           {toolBtn("text", Type, "Add text", "Click anywhere to add new text", "T")}
           {toolBtn("whiteout", Square, "White-out", "Hide part of the page", "W")}
           <DropdownMenu>
@@ -978,6 +990,7 @@ export default function SingleEditorPage() {
                     disabled={locked}
                     scanned={doc.is_scanned}
                     onAddLine={() => { setLineAnchor({ page: selection.page, rect: selection.rect }); setAddLineOpen(true); }}
+                    onMove={() => startMove(selection.page, selection.rect)}
                     onSubmit={async (value, mode) => {
                       const before = new Set(changes.map((c) => c.id));
                       const it = await run(() => ia!.addRegion(selection.page, selection.rect, value, mode), "Change added. Review it before saving");
@@ -1208,7 +1221,7 @@ function FieldEditor({ field, existing, onSubmit, disabled }: { field: DetectedF
   );
 }
 
-function AreaEditor({ selection, onSubmit, onAddLine, disabled, scanned }: { selection: { page: number; rect: number[]; text: string; columns?: number; loading?: boolean }; onSubmit: (v: string, mode: string) => Promise<void>; onAddLine?: () => void; disabled?: boolean; scanned: boolean }) {
+function AreaEditor({ selection, onSubmit, onAddLine, onMove, disabled, scanned }: { selection: { page: number; rect: number[]; text: string; columns?: number; loading?: boolean }; onSubmit: (v: string, mode: string) => Promise<void>; onAddLine?: () => void; onMove?: () => void; disabled?: boolean; scanned: boolean }) {
   const [value, setValue] = useState(selection.text);
   const [overlay, setOverlay] = useState(scanned);
   const [busy, setBusy] = useState(false);
@@ -1226,9 +1239,12 @@ function AreaEditor({ selection, onSubmit, onAddLine, disabled, scanned }: { sel
         }
       }}
     >
-      <div>
-        <div className="text-sm font-semibold">Selected area</div>
-        <div className="text-xs text-muted-foreground">Page {selection.page + 1}</div>
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="text-sm font-semibold">Selected area</div>
+          <div className="text-xs text-muted-foreground">Page {selection.page + 1}</div>
+        </div>
+        {onMove && !disabled && <Button type="button" size="sm" variant="outline" onClick={onMove}><Move /> Move this area</Button>}
       </div>
       <div className="space-y-1.5">
         <Label className="text-xs text-muted-foreground">Text in this area</Label>

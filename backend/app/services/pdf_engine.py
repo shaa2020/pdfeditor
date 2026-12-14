@@ -1930,7 +1930,8 @@ def apply_changes(
     """
     active = [c for c in changes if c.get("status") != "rejected"]
     added_lines = [c for c in active if c.get("kind") == "add_line"]
-    active_edits = [c for c in active if c.get("kind") != "add_line"]
+    moved_areas = [c for c in active if c.get("kind") == "move_area"]
+    active_edits = [c for c in active if c.get("kind") not in ("add_line", "move_area")]
     pristine = open_pdf(data)
     work = open_pdf(data)
     resolver = FontResolver(work)
@@ -2053,6 +2054,10 @@ def apply_changes(
                     res.inserted_rect = [r[0], r[1] + shift, r[2], r[3] + shift]
         all_results.update(added)
 
+    # moved areas go last: whatever is in the box now (edits included) moves with it
+    if moved_areas:
+        all_results.update(_apply_moved_areas(work, moved_areas))
+
     out = io.BytesIO()
     work.save(out, garbage=3, deflate=True)
     pristine.close()
@@ -2066,6 +2071,56 @@ def apply_changes(
         res.warnings = layout_warnings.get(c["id"], []) + res.warnings
         ordered.append(res)
     return out.getvalue(), ordered
+
+
+def _apply_moved_areas(doc: pymupdf.Document, areas: list[dict[str, Any]]) -> dict[str, ChangeResult]:
+    """Cut out everything inside each selected box and draw it again, unchanged, at the box's new place."""
+    results: dict[str, ChangeResult] = {}
+    for ch in areas:
+        res = ChangeResult(id=ch["id"], applied=False, mode_used="overlay")
+        results[ch["id"]] = res
+        page_no = int(ch.get("page", 0))
+        if not 0 <= page_no < doc.page_count:
+            res.error = "Page does not exist."
+            continue
+        page = doc[page_no]
+        box = pymupdf.Rect(ch["rect"]) & page.rect
+        dx, dy = float(ch.get("dx") or 0), float(ch.get("dy") or 0)
+        if box.is_empty or box.width < 1 or box.height < 1:
+            res.error = "The area is empty."
+            continue
+        if not dx and not dy:  # not moved yet: nothing to do
+            res.applied = True
+            res.inserted_rect = [round(v, 2) for v in box]
+            continue
+        try:
+            src = pymupdf.open()
+            src.insert_pdf(doc, from_page=page_no, to_page=page_no)
+            sp = src[0]
+            w, h = sp.rect.width, sp.rect.height
+            for r in (pymupdf.Rect(0, 0, w, box.y0), pymupdf.Rect(0, box.y1, w, h),
+                      pymupdf.Rect(0, box.y0, box.x0, box.y1), pymupdf.Rect(box.x1, box.y0, w, box.y1)):
+                if r.width > 0 and r.height > 0:
+                    sp.add_redact_annot(r, fill=False, cross_out=False)
+            sp.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE,
+                                graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
+                                text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+            page.add_redact_annot(box, fill=False, cross_out=False)
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                                  graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
+                                  text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+            target = box + (dx, dy, dx, dy)
+            page.show_pdf_page(target, src, 0, clip=box)
+            src.close()
+            res.applied = True
+            res.inserted_rect = [round(v, 2) for v in target]
+            if not (target & page.rect) == target:
+                res.warnings.append("Part of the moved area is now outside the page.")
+        except Exception as exc:  # pragma: no cover - reported to the user
+            res.error = str(exc)
+            res.warnings.append(f"Could not move the area: {exc}")
+        res.requires_review = not res.applied
+    return results
 
 
 def _content_rows(page: pymupdf.Page) -> list[tuple[float, float]]:

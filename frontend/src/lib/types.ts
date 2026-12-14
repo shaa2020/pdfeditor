@@ -256,7 +256,7 @@ export interface Change {
   context: string;
   source: "field" | "rule" | "manual" | "find_replace" | "insert" | "whiteout" | "stamp" | "image" | "add_line";
   /** text (default), or a graphic: white-out box, image (logo/signature) or stamp */
-  kind?: "text" | "whiteout" | "image" | "stamp" | "add_line";
+  kind?: "text" | "whiteout" | "image" | "stamp" | "add_line" | "move_area";
   /** for a line added under the invoice table */
   line_values?: { description: string; quantity: string; unit_price: string; amount: string };
   /** every column of an added line, by its title */

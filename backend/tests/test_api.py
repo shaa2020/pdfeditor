@@ -667,3 +667,23 @@ def test_every_kind_of_change_can_be_moved(client):
     assert abs(t1[0] - t0[0] - 20) < 1.5 and abs(t1[1] - t0[1] + 150) < 1.5
     assert abs(s1[0] - s0[0] - 20) < 1.5 and abs(s1[1] - s0[1] + 150) < 1.5
     assert "Payment terms" in text1  # the white-out box moved away and now blanks its new place
+
+
+def test_a_selected_area_can_be_moved(client):
+    _doc, base = _single(client, "move-area.pdf")
+    page = pymupdf.open(stream=client.get(f"{base}/preview").content, filetype="pdf")[0]
+    word = next(w for w in page.get_text("words") if w[4] == "Payment")
+    box = [word[0] - 2, word[1] - 2, word[2] + 60, word[3] + 2]
+    r = client.post(f"{base}/changes/move-area", json={"page": 0, "rect": box})
+    assert r.status_code == 200, r.text
+    ch = r.json()["changes"][-1]
+    assert ch["kind"] == "move_area"
+    client.patch(f"{base}/changes/{ch['id']}", json={"dx": 40, "dy": -100})
+    client.post(f"{base}/changes/decide", json={"status": "approved"})
+    res = {x["id"]: x for x in client.get(f"{base}/preview-results").json()}
+    assert res[ch["id"]]["applied"] and not res[ch["id"]]["error"]
+    page = pymupdf.open(stream=client.get(f"{base}/preview").content, filetype="pdf")[0]
+    moved = [w for w in page.get_text("words") if w[4] == "Payment"]
+    assert len(moved) == 1  # gone from the old place, drawn once at the new one
+    assert abs(moved[0][0] - word[0] - 40) < 1.5 and abs(moved[0][1] - word[1] + 100) < 1.5
+    assert client.post(f"{base}/commit").status_code == 200
