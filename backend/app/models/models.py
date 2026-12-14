@@ -16,6 +16,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    PrimaryKeyConstraint,
     String,
     Text,
     UniqueConstraint,
@@ -39,7 +40,25 @@ class TimestampMixin:
                                                  nullable=False)
 
 
-class User(TimestampMixin, Base):
+class Workspace(Base):
+    """A customer tenant. Existing installation data is migrated into one workspace."""
+
+    __tablename__ = "workspaces"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class TenantScopedMixin:
+    """Workspace key shared by every row that contains customer data."""
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"),
+                                                     index=True, nullable=False)
+
+
+class User(TimestampMixin, TenantScopedMixin, Base):
     __tablename__ = "users"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -66,7 +85,7 @@ class UserSession(Base):
     user: Mapped[User] = relationship()
 
 
-class Company(TimestampMixin, Base):
+class Company(TimestampMixin, TenantScopedMixin, Base):
     __tablename__ = "companies"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -91,7 +110,7 @@ class Company(TimestampMixin, Base):
     documents: Mapped[list[Document]] = relationship(back_populates="company")
 
 
-class Document(TimestampMixin, Base):
+class Document(TimestampMixin, TenantScopedMixin, Base):
     __tablename__ = "documents"
     __table_args__ = (
         Index("ix_documents_company_year_month", "company_id", "folder_year", "folder_month"),
@@ -139,7 +158,7 @@ class Document(TimestampMixin, Base):
                                                                     post_update=True)
 
 
-class DocumentVersion(Base):
+class DocumentVersion(TenantScopedMixin, Base):
     __tablename__ = "document_versions"
     __table_args__ = (UniqueConstraint("document_id", "version_number", name="uq_document_version"),)
 
@@ -168,7 +187,7 @@ class DocumentVersion(Base):
     created_by: Mapped[User | None] = relationship()
 
 
-class DetectedFieldRecord(Base):
+class DetectedFieldRecord(TenantScopedMixin, Base):
     __tablename__ = "detected_fields"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -185,7 +204,7 @@ class DetectedFieldRecord(Base):
     match: Mapped[dict[str, Any]] = mapped_column(JSONType)
 
 
-class EditingJob(TimestampMixin, Base):
+class EditingJob(TimestampMixin, TenantScopedMixin, Base):
     """A unit of editing work. kind='single' for the single editor, 'bulk' for a batch."""
 
     __tablename__ = "editing_jobs"
@@ -205,7 +224,7 @@ class EditingJob(TimestampMixin, Base):
     company: Mapped[Company | None] = relationship()
 
 
-class EditingJobItem(TimestampMixin, Base):
+class EditingJobItem(TimestampMixin, TenantScopedMixin, Base):
     __tablename__ = "editing_job_items"
     __table_args__ = (UniqueConstraint("job_id", "document_id", name="uq_job_document"),)
 
@@ -232,7 +251,7 @@ class EditingJobItem(TimestampMixin, Base):
     document: Mapped[Document] = relationship()
 
 
-class RuleTemplate(TimestampMixin, Base):
+class RuleTemplate(TimestampMixin, TenantScopedMixin, Base):
     __tablename__ = "rule_templates"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -244,7 +263,7 @@ class RuleTemplate(TimestampMixin, Base):
                                                     order_by="EditingRule.position")
 
 
-class EditingRule(Base):
+class EditingRule(TenantScopedMixin, Base):
     __tablename__ = "editing_rules"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -266,18 +285,19 @@ class EditingRule(Base):
     template: Mapped[RuleTemplate | None] = relationship(back_populates="rules")
 
 
-class AppSetting(Base):
+class AppSetting(TenantScopedMixin, Base):
     """Organisation-wide settings changed by admins in the app."""
 
     __tablename__ = "app_settings"
+    __table_args__ = (PrimaryKeyConstraint("workspace_id", "key", name="pk_app_settings_workspace_key"),)
 
-    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    key: Mapped[str] = mapped_column(String(80))
     value: Mapped[Any] = mapped_column(JSONType)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
     updated_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 
 
-class AuditLog(Base):
+class AuditLog(TenantScopedMixin, Base):
     __tablename__ = "audit_logs"
     __table_args__ = (Index("ix_audit_entity", "entity_type", "entity_id"),)
 
@@ -293,3 +313,4 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
     user: Mapped[User | None] = relationship()
+

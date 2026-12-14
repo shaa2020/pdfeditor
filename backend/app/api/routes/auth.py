@@ -15,7 +15,8 @@ from app.core.security import (
     revoke_session,
     verify_password,
 )
-from app.models import User
+from app.core.tenancy import set_workspace
+from app.models import User, Workspace
 from app.schemas import LoginIn, RegisterIn, UserCreateIn, UserOut, UserUpdateIn
 from app.services.audit import audit
 
@@ -44,10 +45,16 @@ def register(body: RegisterIn, request: Request, response: Response, db: Session
         raise HTTPException(403, "Registration is closed. Ask an administrator to create an account for you.")
     if db.scalar(select(User).where(func.lower(User.email) == body.email.lower())):
         raise HTTPException(409, "An account with this email already exists.")
+    workspace_name = f"{body.full_name.strip() or body.email.split('@')[0]}'s workspace"[:200]
+    workspace = Workspace(name=workspace_name)
+    db.add(workspace)
+    db.flush()
     user = User(email=body.email.lower(), full_name=body.full_name, password_hash=hash_password(body.password),
-                role="admin" if count == 0 else "editor")
+                role="admin", workspace_id=workspace.id)
     db.add(user)
     db.flush()
+    workspace.created_by_id = user.id
+    set_workspace(db, workspace.id)
     audit(db, user, "user.registered", "user", user.id, summary=f"{user.email} registered", request=request)
     db.commit()
     _set_cookie(response, create_session(db, user, request))
@@ -62,6 +69,9 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
         raise HTTPException(401, "Invalid email or password.")
     if not user.is_active:
         raise HTTPException(403, "This account has been disabled.")
+    if not user.workspace_id:
+        raise HTTPException(403, "This account has no workspace. Contact an administrator.")
+    set_workspace(db, user.workspace_id)
     token = create_session(db, user, request)
     audit(db, user, "user.login", "user", user.id, summary=f"{user.email} signed in", request=request, commit=True)
     _set_cookie(response, token)
@@ -93,10 +103,11 @@ def list_users(db: Session = Depends(get_db), _: User = Depends(require_role("ad
 @router.post("/users", response_model=UserOut)
 def create_user(body: UserCreateIn, request: Request, db: Session = Depends(get_db),
                 admin: User = Depends(require_role("admin"))):
-    if db.scalar(select(User).where(func.lower(User.email) == body.email.lower())):
+    if db.scalar(select(User).where(func.lower(User.email) == body.email.lower())
+                 .execution_options(ignore_workspace_scope=True)):
         raise HTTPException(409, "An account with this email already exists.")
     user = User(email=body.email.lower(), full_name=body.full_name, password_hash=hash_password(body.password),
-                role=body.role)
+                role=body.role, workspace_id=admin.workspace_id)
     db.add(user)
     db.flush()
     audit(db, admin, "user.created", "user", user.id, summary=f"Created user {user.email} ({user.role})",
@@ -127,3 +138,4 @@ def update_user(user_id: str, body: UserUpdateIn, request: Request, db: Session 
     audit(db, admin, "user.updated", "user", user.id, summary=f"Updated user {user.email}", request=request)
     db.commit()
     return user
+

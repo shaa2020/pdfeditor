@@ -43,13 +43,13 @@ def user_name(user: User | None) -> str | None:
 
 
 def get_setting(db: Session) -> dict[str, Any]:
-    row = db.get(AppSetting, SETTING_KEY)
+    row = db.scalar(select(AppSetting).where(AppSetting.key == SETTING_KEY))
     value = row.value if row and isinstance(row.value, dict) else {}
     return {"enabled": bool(value.get("enabled", True))}
 
 
 def set_setting(db: Session, enabled: bool, user: User) -> dict[str, Any]:
-    row = db.get(AppSetting, SETTING_KEY)
+    row = db.scalar(select(AppSetting).where(AppSetting.key == SETTING_KEY))
     if row is None:
         row = AppSetting(key=SETTING_KEY)
         db.add(row)
@@ -129,3 +129,4 @@ def change_summary(c: dict[str, Any]) -> dict[str, Any]:
         or f"Text on page {c.get('page', 0) + 1}"
     return {"id": c["id"], "label": label,
             "from": c.get("original_text", ""), "to": c.get("new_text", ""), "page": c.get("page", 0)}
+

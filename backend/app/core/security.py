@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.tenancy import set_workspace
 from app.models import User, UserSession
 
 ROLE_LEVEL = {"viewer": 0, "editor": 1, "admin": 2}
@@ -89,6 +90,9 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     user = db.get(User, sess.user_id)
     if not user or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Account disabled")
+    if not user.workspace_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This account has no workspace. Contact an administrator.")
+    set_workspace(db, user.workspace_id)
     request.state.user = user
     return user
 
@@ -124,3 +128,4 @@ class RateLimiter:
 
 
 login_limiter = RateLimiter(limit=10, window_seconds=60)
+
