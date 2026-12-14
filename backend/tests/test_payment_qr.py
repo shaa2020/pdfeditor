@@ -39,7 +39,7 @@ def test_epc_payload_follows_the_standard():
 
 
 def test_issued_invoice_carries_a_qr_for_the_balance(client):
-    company = _company(client, "QR BV", bic="ABNANL2A")
+    company = _company(client, "QR BV", bic="ABNANL2A", payment_qr_kind="bank")
     assert company["payment_qr"] is True and company["bic"] == "ABNANL2A"
     customer = _customer(client, company)
     draft = _invoice(client, company, customer, supply_date=None)
@@ -64,7 +64,7 @@ def test_issued_invoice_carries_a_qr_for_the_balance(client):
 
 
 def test_no_qr_where_it_does_not_apply(client):
-    company = _company(client, "No QR BV")
+    company = _company(client, "No QR BV", payment_qr_kind="bank")
     customer = _customer(client, company)
     usd = _issue(client, _invoice(client, company, customer, currency="USD", eur_rate="0.92"))
     assert usd["payment_qr"]["payload"] is None
@@ -85,3 +85,26 @@ def test_no_qr_where_it_does_not_apply(client):
 def test_bic_is_checked(client):
     r = client.post("/api/companies", json={"name": "Bad BIC BV", "bic": "ABN"})
     assert r.status_code == 422
+
+
+def test_pay_link_qr_opens_the_pay_page_with_bank_details(client):
+    """The default code is a link: any phone camera opens it, also without online payments."""
+    company = _company(client, "Link QR BV", bic="ABNANL2A")
+    assert company["payment_qr_kind"] == "link"
+    inv = _issue(client, _invoice(client, company, _customer(client, company)))
+    qr = inv["payment_qr"]
+    assert qr["kind"] == "link" and qr["payload"].endswith("/pay/" + qr["payload"].rsplit("/", 1)[1])
+    assert "Scan om te betalen met uw telefooncamera" in _pdf_text(client, inv) or \
+        "Scan to pay with your phone camera" in _pdf_text(client, inv)
+    assert _black_squares(client, inv) > 50
+    token = qr["payload"].rsplit("/", 1)[1]
+    page = client.get(f"/api/pay/{token}").json()
+    assert page["state"] == "open" and page["online"] is False
+    assert page["bank"] == {"name": "Link QR BV", "iban": "NL91 ABNA 0417 1643 00", "bic": "ABNANL2A",
+                            "reference": inv["invoice_number"]}
+    assert page["amount"] == "242.00"
+    # Switching to the bank-app code puts the EPC payload back.
+    r = client.put(f"/api/companies/{company['id']}", json={**company, "payment_qr_kind": "bank"})
+    assert r.status_code == 200, r.text
+    again = client.get(f"/api/invoices/{inv['id']}").json()
+    assert again["payment_qr"]["kind"] == "bank" and again["payment_qr"]["payload"].startswith("BCD\n")

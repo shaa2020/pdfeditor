@@ -97,6 +97,7 @@ class CompanyIn(BaseModel):
     bic: str | None = Field(default=None, max_length=11)
     account_holder: str | None = Field(default=None, max_length=70)
     payment_qr: bool = True
+    payment_qr_kind: Literal["link", "bank"] = "link"
     invoice_template: str = Field(default="classic", max_length=20)
     reminders_enabled: bool = False
     reminder_days: str = Field(default="7,14,30", max_length=40)
@@ -200,6 +201,7 @@ class CompanyOut(ORM):
     bic: str | None = None
     account_holder: str | None = None
     payment_qr: bool = True
+    payment_qr_kind: Literal["link", "bank"] = "link"
     invoice_template: str = "classic"
     reminders_enabled: bool = False
     reminder_days: str = "7,14,30"

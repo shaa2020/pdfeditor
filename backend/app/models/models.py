@@ -120,6 +120,8 @@ class Company(TimestampMixin, TenantScopedMixin, Base):
     account_holder: Mapped[str | None] = mapped_column(String(70))
     # Print a SEPA payment QR code (IBAN, amount, invoice number) on invoices.
     payment_qr: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    # "link": the code opens the invoice's pay page (works with any phone camera); "bank": the EPC bank-app code
+    payment_qr_kind: Mapped[str] = mapped_column(String(10), default="link", server_default="link", nullable=False)
     invoice_template: Mapped[str] = mapped_column(String(20), default="classic", server_default="classic",
                                                   nullable=False)
     # Online payments through the business's own Mollie account; the key is stored encrypted (app.core.crypto).

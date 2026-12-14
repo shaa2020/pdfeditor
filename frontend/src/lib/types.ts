@@ -28,6 +28,8 @@ export interface Company {
   account_holder?: string | null;
   /** Print an EPC payment QR code on invoices (needs an IBAN, EUR only). */
   payment_qr?: boolean;
+  /** "link": QR opens the public pay page; "bank": EPC transfer code. */
+  payment_qr_kind?: "link" | "bank";
   /** Key of the invoice design, see GET /invoice-designs. */
   invoice_template?: string;
   website: string | null;

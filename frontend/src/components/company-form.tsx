@@ -68,6 +68,7 @@ export function CompanyFormDialog({
         rsin: form.rsin?.trim() || null,
         kor_enabled: !!form.kor_enabled,
         payment_qr: form.payment_qr !== false,
+        payment_qr_kind: form.payment_qr_kind === "bank" ? "bank" : "link",
         invoice_template: form.invoice_template ?? "classic",
         invoice_language: form.invoice_language ?? "nl",
         reminders_enabled: !!form.reminders_enabled,
@@ -161,8 +162,22 @@ export function CompanyFormDialog({
             <label className="flex items-start gap-2.5 text-sm">
               <input type="checkbox" className="mt-0.5 h-4 w-4" checked={form.payment_qr !== false} onChange={(e) => setForm({ ...form, payment_qr: e.target.checked })} />
               <span><span className="font-medium">Show a payment QR code on invoices</span>
-                <span className="block text-xs text-muted-foreground">Customers scan it with their banking app to pay the amount due to your IBAN, with the invoice number as reference. Needs an IBAN; only for invoices in euros. Not every banking app reads these codes, so your IBAN is always printed as well.</span></span>
+                <span className="block text-xs text-muted-foreground">Customers scan it with their banking app to pay the amount due to your IBAN, with the invoice number as reference. Needs an IBAN; only for invoices in euros. Your IBAN is always printed as well.</span></span>
             </label>
+            {form.payment_qr !== false && (
+              <div className="ml-6 space-y-2 text-sm" role="radiogroup" aria-label="Kind of QR code">
+                <label className="flex items-start gap-2.5">
+                  <input type="radio" name="qr-kind" className="mt-0.5 h-4 w-4" checked={form.payment_qr_kind !== "bank"} onChange={() => setForm({ ...form, payment_qr_kind: "link" })} />
+                  <span><span className="font-medium">Pay link (recommended)</span>
+                    <span className="block text-xs text-muted-foreground">Works with any phone camera. Opens a payment page with your bank details to copy, and iDEAL when online payments are connected.</span></span>
+                </label>
+                <label className="flex items-start gap-2.5">
+                  <input type="radio" name="qr-kind" className="mt-0.5 h-4 w-4" checked={form.payment_qr_kind === "bank"} onChange={() => setForm({ ...form, payment_qr_kind: "bank" })} />
+                  <span><span className="font-medium">Banking app code (EPC / GiroCode)</span>
+                    <span className="block text-xs text-muted-foreground">Fills in a bank transfer directly, but many Dutch banking apps can&apos;t read it.</span></span>
+                </label>
+              </div>
+            )}
             </fieldset>
             <div className="rounded-lg border p-3 text-sm sm:col-span-2">
               <label className="flex items-start gap-2.5">

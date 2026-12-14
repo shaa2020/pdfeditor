@@ -94,6 +94,18 @@ def can_pay_online(invoice) -> bool:
     return bool(company and company.mollie_key_enc)
 
 
+def can_pay(invoice) -> bool:
+    """Something is still open on an issued euro invoice: the pay page shows how to pay it."""
+    return (invoice.document_kind in PAYABLE_KINDS and invoice.status not in ("draft", "void", "paid")
+            and invoice.currency == "EUR" and bool(invoice.pay_token) and balance_of(invoice) > 0)
+
+
+def pay_page_url(invoice) -> str | None:
+    """The invoice's pay page, with or without online payments (it then shows the bank details)."""
+    base = public_app_url()
+    return f"{base}/pay/{invoice.pay_token}" if base and can_pay(invoice) else None
+
+
 def public_pay_url(invoice) -> str | None:
     """The customer's pay link, when the business takes online payments and something is still open."""
     base = public_app_url()

@@ -147,6 +147,7 @@ LABELS = {
            "deducts": "Aanvulling op factuur {n} van {d}",
            "paid_note": "Betaald op {date} ({method}).", "page": "Pagina", "draft": "CONCEPT",
            "qr_scan": "Scan om te betalen|met uw bankapp",
+           "qr_scan_link": "Scan om te betalen|met uw telefooncamera",
            "pay_online": "Betaal direct online met iDEAL", "pay_rows": ("Te betalen", "Uiterlijk", "IBAN", "BIC", "Ten name van", "Kenmerk"),
            "qr_pending": "Hier komt een QR-code om te betalen zodra de factuur is uitgegeven.",
            "methods": {"cash": "contant", "card": "pin", "bank_transfer": "bankoverschrijving", "other": "anders"},
@@ -162,6 +163,7 @@ LABELS = {
            "deducts": "Addition to invoice {n} of {d}",
            "paid_note": "Paid on {date} ({method}).", "page": "Page", "draft": "DRAFT",
            "qr_scan": "Scan to pay|with your banking app",
+           "qr_scan_link": "Scan to pay|with your phone camera",
            "pay_online": "Pay online now with iDEAL", "pay_rows": ("Amount due", "Pay by", "IBAN", "BIC", "Account name", "Reference"),
            "qr_pending": "A QR code to pay with appears here once the invoice is issued.",
            "methods": {"cash": "cash", "card": "card", "bank_transfer": "bank transfer", "other": "other"},
@@ -267,7 +269,7 @@ def _payment_panel(pages: _Pages, y: float, details: list[tuple[str, str]], qr: 
     show_qr = bool(qr.get("payload") or qr.get("pending"))
     pad = 16
     if show_qr:
-        caption = L["qr_scan"].split("|") if qr.get("payload") else _wrap(L["qr_pending"], QR_SIZE + 40, 7.5)[:3]
+        caption = L["qr_scan_link" if qr.get("kind") == "link" else "qr_scan"].split("|") if qr.get("payload") else _wrap(L["qr_pending"], QR_SIZE + 40, 7.5)[:3]
     else:
         caption = []
     value_x = LEFT + pad + max(_width(label, 8.5) for label, _ in details) + 18

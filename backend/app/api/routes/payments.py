@@ -19,7 +19,7 @@ from app.models import Company, Invoice, InvoicePayment, User
 from app.services.audit import audit
 from app.services.money import round_currency
 from app.services.payments import (
-    PaymentError, balance_of, can_pay_online, fetch_payment, key_mode, start_payment, verify_key,
+    PaymentError, balance_of, can_pay, can_pay_online, fetch_payment, key_mode, start_payment, verify_key,
 )
 
 router = APIRouter(tags=["payments"])
@@ -73,11 +73,18 @@ def _public_view(db: Session, invoice: Invoice) -> dict:
         state = "unavailable"
     elif balance <= 0 and invoice.paid_total > 0:
         state = "paid"
-    elif can_pay_online(invoice):
+    elif can_pay_online(invoice) or can_pay(invoice):
         state = "open"
     else:
         state = "unavailable"
+    iban = (seller.get("iban") or "").replace(" ", "")
+    bank = None
+    if state == "open" and iban:  # the same details the invoice itself prints
+        bank = {"name": seller.get("account_holder") or seller.get("legal_name") or seller.get("name") or "",
+                "iban": " ".join(iban[i:i + 4] for i in range(0, len(iban), 4)), "bic": seller.get("bic") or "",
+                "reference": invoice.invoice_number or ""}
     return {
+        "online": can_pay_online(invoice), "bank": bank,
         "seller": seller.get("legal_name") or seller.get("name") or "",
         "invoice_number": invoice.invoice_number, "currency": invoice.currency,
         "amount": f"{round_currency(balance, invoice.currency):.2f}", "total": f"{invoice.total:.2f}",

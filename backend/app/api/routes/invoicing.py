@@ -288,11 +288,17 @@ def _payment_qr(invoice: Invoice, company: Company, seller: dict, credited: Deci
     if invoice.status in ("void", "paid", "credited", "converted"):
         return none
     amount = _balance(invoice, credited)
+    if getattr(company, "payment_qr_kind", "link") == "link":
+        # Most Dutch banking apps can't read the bank-app code; a link opens with any phone camera.
+        from app.services.payments import pay_page_url
+        url = pay_page_url(invoice)
+        if url:
+            return {"payload": url, "pending": False, "kind": "link"}
     # An older snapshot has no BIC: use the business's, as long as the IBAN is still the same.
     bic = seller.get("bic") if "bic" in seller else (company.bic if company.iban == iban else None)
     payload = epc_payload(name=payee_name(seller), iban=iban, bic=bic,
                           amount=amount, reference=invoice.invoice_number or "")
-    return {"payload": payload, "pending": False}
+    return {"payload": payload, "pending": False, "kind": "bank"} if payload else {"payload": None, "pending": False}
 
 
 def _bank_state(invoice: Invoice, company: Company, seller: dict) -> dict:
