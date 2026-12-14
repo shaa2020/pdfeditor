@@ -687,3 +687,19 @@ def test_a_selected_area_can_be_moved(client):
     assert len(moved) == 1  # gone from the old place, drawn once at the new one
     assert abs(moved[0][0] - word[0] - 40) < 1.5 and abs(moved[0][1] - word[1] + 100) < 1.5
     assert client.post(f"{base}/commit").status_code == 200
+
+
+def test_editing_bold_text_does_not_add_an_outline(client):
+    """A bold font the viewer has to embolden is rewritten with a real bold font, without a smudging outline."""
+    pdf = pymupdf.open()
+    pdf.new_page().insert_text((60, 80), "Wind Solutions B.V.", fontname="hebo", fontsize=16)
+    doc = upload(client, [("bold.pdf", pdf.tobytes())])[0]["document"]
+    job = client.post("/api/jobs", json={"kind": "single", "document_ids": [doc["id"]]}).json()
+    base = f"/api/jobs/{job['id']}/items/{job['items'][0]['id']}"
+    r = client.post(f"{base}/changes/region", json={"page": 0, "rect": [58, 64, 240, 84], "new_text": "Wind Solutions BV"})
+    change = r.json()["changes"][-1]
+    assert not change["style"].get("stroke")
+    client.post(f"{base}/changes/decide", json={"status": "approved"})
+    page = pymupdf.open(stream=client.get(f"{base}/preview").content, filetype="pdf")[0]
+    assert "Wind Solutions BV" in page.get_text()
+    assert not [t for t in page.get_texttrace() if t.get("type") in (1, 2)]  # filled only, never outlined

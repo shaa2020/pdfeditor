@@ -336,6 +336,11 @@ def _span_stroke(span: dict[str, Any], traces: list[tuple[pymupdf.Rect, float]] 
         if best and (best[0] & r).get_area() > 0 and best[1] > 0:
             return min(best[1], size * 0.12)
     if cf & _CF_SYNTHETIC_BOLD:
+        # The viewer emboldens a bold font it could not load (a bold font that is not embedded).
+        # The text is written again with a real bold font, so an outline on top would make it
+        # twice as heavy and smudged: only a regular font needs the extra weight.
+        if int(span.get("flags", 0)) & 16 or re.search(_WEIGHT_RE, str(span.get("font", ""))):
+            return 0.0
         return size * 0.03  # close to the look of an overprinted offset copy
     return 0.0
 
