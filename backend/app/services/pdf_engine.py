@@ -2108,7 +2108,7 @@ def _apply_added_lines(doc: pymupdf.Document, lines: list[dict[str, Any]], resol
                 results[ch["id"]] = ChangeResult(
                     id=ch["id"], applied=False,
                     error="There is no room on the page to add a line: the content under the table would run "
-                          "into the text below it.")
+                          "into the text below it.", requires_review=True)
             continue
         strip = pymupdf.Rect(0, cut, page.rect.width, end + 1)
         if end > cut:
@@ -2155,6 +2155,7 @@ def _apply_added_lines(doc: pymupdf.Document, lines: list[dict[str, Any]], resol
                 res.font_substituted = res.font_substituted or r.font_substituted
             if end > cut:
                 res.warnings.append(f"The content under the table moved down {shift:.0f}pt to make room.")
+            res.requires_review = not res.applied
             results[ch["id"]] = res
     return results
 

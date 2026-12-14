@@ -182,3 +182,52 @@ def test_columns_printed_close_together_are_split(client):
     labels = [c["label"] for c in info["columns"]]
     assert "Code" in labels and "Type" in labels, labels
     assert next(c for c in info["columns"] if c["label"] == "Type")["example"] == "Product"
+
+
+def test_saving_a_document_with_an_added_line(client):
+    from tests.test_api import _ensure_checker
+
+    checker = _ensure_checker(client)
+    doc, job, base = _job(client, make_pieces_and_kg_invoice(), "addline-save.pdf")
+    r = client.post(f"{base}/lines", json={"values": {"description": "Extra kip", "quantity": "10", "unit_price": "5"}})
+    assert r.status_code == 200, r.text
+    client.post(f"{base}/changes/decide", json={"status": "approved"})
+    # a new line with an amount is a financial change: a second person approves it
+    assert client.post(f"{base}/commit").json()["status"] == "awaiting_approval"
+    job_id = base.split("/")[3]
+    item_id = base.split("/")[5]
+    r = checker.post(f"/api/jobs/{job_id}/items/{item_id}/approval", json={"decision": "approve"})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "completed"
+    detail = client.get(f"/api/documents/{doc['id']}").json()
+    current = detail["current_version_id"]
+    saved = client.get(f"/api/documents/{doc['id']}/file", params={"version_id": current}).content
+    text = pymupdf.open(stream=saved, filetype="pdf")[0].get_text()
+    assert "Extra kip" in text and "€931,30" in text and "€881,30" not in text
+    assert _words(saved, "Extra")[0][1] < _words(saved, "Totaalbedrag")[0][1]
+    checker.__exit__(None, None, None)
+
+
+def test_no_room_for_a_line_is_not_saved_silently(client):
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    y = 790  # the table ends at the bottom of the page
+    for x, h in ((50, "Omschrijving"), (480, "Bedrag")):
+        page.insert_text((x, y), h, fontsize=10)
+    for desc, amt in (("Montage", "80.00"), ("Materiaal", "25.00")):
+        y += 16
+        page.insert_text((50, y), desc, fontsize=10)
+        page.insert_text((530 - pymupdf.get_text_length(amt, fontsize=10), y), amt, fontsize=10)
+    _doc, _job_, base = _job(client, pdf.tobytes(), "addline-noroom.pdf")
+    client.put("/api/approvals/settings", json={"enabled": False})
+    try:
+        r = client.post(f"{base}/lines", json={"values": {"description": "Extra", "amount": "5"}})
+        assert r.status_code == 200, r.text
+        line = next(c for c in r.json()["changes"] if c["kind"] == "add_line")
+        res = next(x for x in client.get(f"{base}/preview-results").json() if x["id"] == line["id"])
+        assert "no room" in res["error"]
+        client.post(f"{base}/changes/decide", json={"status": "approved"})
+        r = client.post(f"{base}/commit")
+        assert r.status_code == 422 and "new line could not be added" in r.text
+    finally:
+        client.put("/api/approvals/settings", json={"enabled": True})

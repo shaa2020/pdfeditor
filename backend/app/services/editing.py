@@ -301,6 +301,11 @@ def commit_item(db: Session, item: EditingJobItem, user: User | None, *, rules: 
     out, results = pdf_engine.apply_changes(data, with_assets(approved), min_font_scale=get_settings().min_font_scale)
     result_dicts = [r.to_dict() for r in results]
     failed = [r for r in results if not r.applied]
+    lines = {c["id"] for c in approved if c.get("kind") == "add_line"}
+    line_failed = next((r for r in failed if r.id in lines), None)
+    if line_failed:  # the totals already count the new line: saving without it would be wrong
+        raise RuntimeError("A new line could not be added: " + (line_failed.error or "unknown error")
+                           + " Reject or delete that line to save the other changes.")
     if failed and len(failed) == len(results):
         raise RuntimeError("None of the approved changes could be applied: " + (failed[0].error or "unknown error"))
 

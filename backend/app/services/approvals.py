@@ -78,6 +78,9 @@ def _ids(pattern: re.Pattern[str], text: str) -> set[str]:
 
 
 def is_financial(change: dict[str, Any]) -> bool:
+    if change.get("kind") == "add_line":  # a new invoice line adds an amount
+        v = change.get("line_values") or {}
+        return any(v.get(k) for k in ("amount", "unit_price", "quantity")) or bool(_amounts(change.get("new_text") or ""))
     if change.get("kind") not in (None, "text"):
         return False
     if change.get("field_type") in FINANCIAL_FIELDS or change.get("auto") == "totals":
