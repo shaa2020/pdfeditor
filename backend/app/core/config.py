@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     email_from: str | None = None
     # Public address of the web app, used in password reset links, e.g. https://app.example.com
     app_url: str | None = None
+    # Optional RFC 3161 time-stamping service for sealed invoices (e.g. a qualified TSA). Off when empty.
+    seal_tsa_url: str | None = None
     password_reset_ttl_minutes: int = 60
 
     @model_validator(mode="after")

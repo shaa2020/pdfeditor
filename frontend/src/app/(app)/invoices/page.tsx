@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, FileText, Plus, Search } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, FileText, Plus, Search, ShieldCheck } from "lucide-react";
 import { EmptyState, ErrorBox, PageHeader } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -17,7 +17,7 @@ type InvoiceRow = {
   id: string; company_id: string; invoice_number: string | null; status: InvoiceStatus; invoice_date: string;
   due_date: string; currency: string; total: string; paid_total: string; balance_due: string;
   customer: { name: string; legal_name?: string | null }; document_kind: string; type: { key: string; en: string };
-  reference?: string | null;
+  reference?: string | null; seal?: { sealed_at: string } | null;
 };
 type Summary = Record<"draft" | "outstanding" | "overdue" | "paid" | "credit_notes" | "revenue" | "vat", Record<string, string>>;
 
@@ -117,7 +117,7 @@ function InvoicesContent() {
         </div>
         <div className="divide-y">
           {visible.map((invoice) => <Link key={invoice.id} href={`/invoices/${invoice.id}`} className="grid gap-2 px-4 py-3.5 transition-colors hover:bg-muted/40 md:grid-cols-[1.05fr_1.5fr_1fr_1fr_1.1fr_0.85fr] md:items-center md:gap-3">
-            <div className="flex items-center justify-between gap-2 md:block"><span><span className="font-medium">{invoice.invoice_number ?? "Draft"}</span>{invoice.type.key !== "sales" && <span className="block text-xs text-muted-foreground">{invoice.type.en}</span>}</span><span className={`rounded-md border px-2 py-0.5 text-xs md:hidden ${statusStyle(invoice.status)}`}>{invoice.status.replaceAll("_", " ")}</span></div>
+            <div className="flex items-center justify-between gap-2 md:block"><span><span className="font-medium">{invoice.invoice_number ?? "Draft"}</span>{invoice.seal && <span title="Sealed" className="ml-1 inline-flex align-[-2px] text-success"><ShieldCheck className="h-3.5 w-3.5" aria-hidden /><span className="sr-only">Sealed</span></span>}{invoice.type.key !== "sales" && <span className="block text-xs text-muted-foreground">{invoice.type.en}</span>}</span><span className={`rounded-md border px-2 py-0.5 text-xs md:hidden ${statusStyle(invoice.status)}`}>{invoice.status.replaceAll("_", " ")}</span></div>
             <div className="truncate text-sm text-muted-foreground md:text-foreground">{invoice.customer.legal_name || invoice.customer.name}</div>
             <div className="text-xs text-muted-foreground md:text-sm">Issued {dateLabel(invoice.invoice_date)}</div>
             <div className="text-xs text-muted-foreground md:text-sm">Due {dateLabel(invoice.due_date)}</div>

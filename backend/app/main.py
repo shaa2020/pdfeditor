@@ -6,9 +6,10 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError
 
 from app.api.routes import (approvals, auth, automation, backups, companies, dashboard, documents, expenses, exports,
-                            invoicing, jobs, payments, templates)
+                            invoicing, jobs, payments, sealing, templates)
 from app.core.config import get_settings
 from app.services import ocr as ocr_service
 
@@ -54,6 +55,17 @@ async def security_headers(request: Request, call_next):
     return response
 
 
+@app.exception_handler(DBAPIError)
+async def database_guard_handler(request: Request, exc: DBAPIError):
+    """The database refuses changes to sealed invoices (seal_guard.py): say so instead of a bare 500."""
+    message = str(getattr(exc, "orig", exc))
+    if "DocuFlow: " in message and "sealed invoice" in message:
+        return JSONResponse({"detail": "This invoice is sealed and can't be changed. Make a credit note or a "
+                                       "corrected copy instead."}, status_code=409)
+    logging.getLogger(__name__).exception("Database error", exc_info=exc)
+    return JSONResponse({"detail": "Internal Server Error"}, status_code=500)
+
+
 @app.exception_handler(RequestValidationError)
 async def validation_handler(request: Request, exc: RequestValidationError):
     errors = []
@@ -65,7 +77,7 @@ async def validation_handler(request: Request, exc: RequestValidationError):
 
 
 for r in (auth.router, approvals.router, companies.router, documents.router, jobs.router, templates.router, dashboard.router,
-          invoicing.router, backups.router, payments.router, automation.router, expenses.router, exports.router):
+          invoicing.router, backups.router, payments.router, automation.router, expenses.router, exports.router, sealing.router):
     app.include_router(r)
 
 

@@ -108,6 +108,13 @@ class Invoice(TimestampMixin, TenantScopedMixin, Base):
     last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recurring_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("recurring_invoices.id", ondelete="SET NULL", use_alter=True, name="fk_invoices_recurring_id"), index=True)
+    # Sealed: the final PDF was signed and stored, and the invoice can never change again (see invoice_seal.py).
+    # The database refuses changes to a sealed invoice too (seal_guard.py).
+    sealed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sealed_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    seal_file_key: Mapped[str | None] = mapped_column(String(512))
+    seal_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
+    seal_cert_fingerprint: Mapped[str | None] = mapped_column(String(64))
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow,
@@ -118,6 +125,23 @@ class Invoice(TimestampMixin, TenantScopedMixin, Base):
     payments: Mapped[list[InvoicePayment]] = relationship(back_populates="invoice", cascade="all, delete-orphan",
                                                           order_by="InvoicePayment.paid_at")
     customer: Mapped[InvoiceCustomer] = relationship()
+
+
+class SealKey(TenantScopedMixin, Base):
+    """A business's key for signing sealed invoices: a self-signed certificate and its encrypted private key.
+
+    Old keys are kept (inactive) so invoices sealed with them can still be checked.
+    """
+
+    __tablename__ = "seal_keys"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    company_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    certificate_pem: Mapped[str] = mapped_column(Text, nullable=False)
+    private_key_enc: Mapped[str] = mapped_column(Text, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)  # SHA-256 of the certificate
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class InvoiceLineItem(TenantScopedMixin, Base):
@@ -210,3 +234,6 @@ class Expense(TenantScopedMixin, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow,
                                                  nullable=False)
+
+
+from app.models import seal_guard  # noqa: E402,F401  (database guard for sealed invoices)

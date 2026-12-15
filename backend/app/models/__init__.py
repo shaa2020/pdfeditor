@@ -22,6 +22,7 @@ from app.models.invoicing import (  # noqa: F401
     InvoiceCustomer,
     InvoiceLineItem,
     InvoicePayment,
+    SealKey,
     ProductService,
     RecurringInvoice,
 )

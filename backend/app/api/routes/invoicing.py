@@ -271,6 +271,14 @@ def _render_pdf(db: Session, invoice: Invoice, template: str | None = None) -> b
     return render_invoice_pdf(data)
 
 
+def _invoice_file(db: Session, invoice: Invoice, template: str | None = None) -> bytes:
+    """The invoice's PDF: for a sealed invoice always the stored, signed original; otherwise freshly made."""
+    if invoice.sealed_at:
+        from app.api.routes.sealing import sealed_file
+        return sealed_file(invoice)
+    return _render_pdf(db, invoice, template)
+
+
 def _payment_qr(invoice: Invoice, company: Company, seller: dict, credited: Decimal) -> dict:
     """Whether the PDF carries a SEPA payment QR code, and its contents.
 
@@ -359,6 +367,9 @@ def _invoice_dict(db: Session, invoice: Invoice, related: Invoice | None = None)
         "pay_url": pay_url(invoice), "reminders_sent": invoice.reminders_sent,
         "last_reminder_at": invoice.last_reminder_at,
         "recurring_id": str(invoice.recurring_id) if invoice.recurring_id else None,
+        "seal": {"sealed_at": invoice.sealed_at, "sha256": invoice.seal_sha256,
+                 "certificate_sha256": invoice.seal_cert_fingerprint,
+                 "sealed_by_id": str(invoice.sealed_by_id) if invoice.sealed_by_id else None} if invoice.sealed_at else None,
         "created_at": invoice.created_at, "updated_at": invoice.updated_at,
     }
 
@@ -628,6 +639,8 @@ def invoice_compliance(invoice_id: uuid.UUID, db: Session = Depends(get_db), _: 
 def update_invoice(invoice_id: uuid.UUID, body: InvoiceUpdate, request: Request, db: Session = Depends(get_db),
                    user: User = Depends(require_role("editor"))):
     invoice = _load(db, invoice_id)
+    if invoice.sealed_at:
+        raise HTTPException(409, "This invoice is sealed and can't be changed. Make a credit note or a corrected copy.")
     if invoice.status != "draft":
         raise HTTPException(409, "Issued invoices are locked. Duplicate the invoice to make a revised copy.")
     customer = db.get(InvoiceCustomer, body.customer_id)
@@ -657,6 +670,8 @@ def delete_invoice(invoice_id: uuid.UUID, request: Request, db: Session = Depend
     invoice = db.get(Invoice, invoice_id)
     if not invoice:
         raise HTTPException(404, "Invoice not found.")
+    if invoice.sealed_at:
+        raise HTTPException(409, "A sealed invoice is kept for good and can't be deleted.")
     if invoice.status != "draft":
         raise HTTPException(409, "Only draft invoices can be deleted. Void an issued invoice instead.")
     audit(db, user, "invoice.draft_deleted", "invoice", invoice.id, company_id=invoice.company_id,
@@ -845,7 +860,7 @@ def email_invoice(db: Session, invoice: Invoice, *, reminder: bool = False) -> t
         raise HTTPException(422, "Add an email address to the customer before sending this invoice.")
     seller_info = invoice.seller_snapshot or _seller_snapshot(_company(db, invoice.company_id))
     seller = seller_info.get("legal_name") or seller_info.get("name") or ""
-    pdf = _render_pdf(db, invoice)
+    pdf = _invoice_file(db, invoice)
     language = invoice.language if invoice.language in ("nl", "en") else "nl"
     amount_value = _balance(invoice, _credited(db, invoice)) if reminder else invoice.total
     subject, text, html = invoice_message(
@@ -923,6 +938,9 @@ def set_bank_details(invoice_id: uuid.UUID, request: Request, body: BankDetailsI
     instructions, not part of what was invoiced, so they may be brought up to date while the invoice is unpaid.
     """
     invoice = _load(db, invoice_id, lock=True)
+    if invoice.sealed_at:
+        raise HTTPException(409, "This invoice is sealed, so the bank details on it stay as they were. Change "
+                                 "them in Companies for your next invoices.")
     company = _company(db, invoice.company_id)
     if body is not None:
         before = {"iban": company.iban, "bic": company.bic, "account_holder": company.account_holder,
@@ -973,6 +991,8 @@ def void_invoice(invoice_id: uuid.UUID, request: Request, db: Session = Depends(
     invoice = db.get(Invoice, invoice_id)
     if not invoice:
         raise HTTPException(404, "Invoice not found.")
+    if invoice.sealed_at:
+        raise HTTPException(409, "A sealed invoice can't be voided. Make a credit note to cancel it.")
     if invoice.status in ("draft", "paid", "void") or invoice.paid_total > 0:
         raise HTTPException(409, "This invoice cannot be voided. Delete a draft or issue a correction for a paid invoice.")
     invoice.status = "void"
@@ -987,7 +1007,7 @@ def invoice_pdf(invoice_id: uuid.UUID, template: str | None = None, inline: bool
                 db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     """The invoice PDF; template previews it in another design, inline opens it in the browser."""
     invoice = _load(db, invoice_id)
-    data = _render_pdf(db, invoice, template)
+    data = _invoice_file(db, invoice, template)
     filename = f"{invoice.invoice_number or 'draft-invoice'}.pdf"
     disposition = "inline" if inline else "attachment"
     return Response(data, media_type="application/pdf", headers={

@@ -20,6 +20,7 @@ import { CustomerEditDialog } from "@/components/customer-form";
 import type { Company } from "@/lib/types";
 import { BankDetailsCard, type BankState } from "@/components/bank-details-card";
 import { KIND_LABEL, PAYMENT_LABEL, useInvoiceDesigns, type ComplianceResult } from "@/lib/invoicing";
+import { SealCard, SealDialog, SealSwitch, type SealInfo } from "@/components/seal";
 
 type Payment = { id: string; amount: string; paid_at: string; method: string; reference?: string | null; note?: string | null };
 type Invoice = {
@@ -35,6 +36,7 @@ type Invoice = {
   seller: Record<string, string | null>; customer: Record<string, string | null>;
   lines: { id: string; description: string; quantity: string; unit: string; unit_price: string; tax_rate: string; line_subtotal: string; line_tax: string; line_total: string }[];
   payments: Payment[]; issued_at?: string | null; sent_at?: string | null; pay_url?: string | null; updated_at?: string | null;
+  seal?: SealInfo | null;
   bank?: BankState; reminders_sent?: number; last_reminder_at?: string | null; recurring_id?: string | null;
 };
 
@@ -77,6 +79,7 @@ function InvoiceDetailContent() {
   const [pdfVersion, setPdfVersion] = useState(0);
   const [checksVersion, setChecksVersion] = useState(0);
   const [fixing, setFixing] = useState<"company" | "customer" | null>(null);
+  const [sealOpen, setSealOpen] = useState(false);
   const { data: companyRecord, reload: reloadCompany } = useFetch<Company>(invoice && fixing === "company" ? `/companies/${invoice.company_id}` : null);
 
   // The checks an invoice must pass before it can be issued (re-run whenever the draft changes).
@@ -165,6 +168,8 @@ function InvoiceDetailContent() {
   const title = invoice.title.en;
   const vatName = (code: string, rate: string) => code === "exempt" ? "VAT exempt" : `VAT ${Number(rate)}%`;
   const blocking = checks?.errors.length ?? 0;
+  const sealed = !!invoice.seal;
+  const sealable = ["invoice", "credit_note", "debit_note"].includes(invoice.document_kind) && !["void", "converted"].includes(invoice.status);
 
   return (
     <div className="mx-auto max-w-7xl">
@@ -180,6 +185,7 @@ function InvoiceDetailContent() {
           {["issued", "sent", "partially_paid"].includes(invoice.status) && <Button variant="outline" onClick={() => runAction(() => api.post(`/invoices/${invoice.id}/send`))} loading={busy}><Mail /> {invoice.sent_at ? "Send again" : invoice.document_kind === "quote" ? "Send quote" : "Send invoice"}</Button>}
           <Button variant="outline" onClick={sharePdf} loading={busy}><Share /> Share</Button>
           {issued && invoice.document_kind !== "proforma" && invoice.document_kind !== "quote" && <Button variant="outline" onClick={() => { download(`/invoices/${invoice.id}/ubl`, `${invoice.invoice_number}.xml`).catch((e) => setActionError(e instanceof Error ? e.message : "Could not export")); }}><FileCode /> E-invoice (UBL)</Button>}
+          {(sealed || (sealable && can("editor"))) && <SealSwitch sealed={sealed} disabled={busy || (invoice.status === "draft" && blocking > 0)} onClick={() => setSealOpen(true)} />}
           <Button onClick={downloadPdf} loading={busy}><Download /> Download PDF</Button></>} />
       {actionError && <div className="mb-4"><ErrorBox message={actionError} /></div>}
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)]">
@@ -200,18 +206,21 @@ function InvoiceDetailContent() {
             {checks.ok && checks.warnings.length > 0 && <p className="text-xs text-muted-foreground">Warnings don&apos;t block issuing, but check them first.</p>}
           </CardContent></Card>}
           <Card><CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0"><CardTitle>Invoice PDF</CardTitle>
-            {designs && <label className="flex items-center gap-2 text-sm text-muted-foreground">Design
+            {designs && !sealed && <label className="flex items-center gap-2 text-sm text-muted-foreground">Design
               <NativeSelect value={design} onChange={(e) => setDesign(e.target.value)} className="w-44">
                 <option value="">Business default</option>
                 {designs.map((d) => <option key={d.key} value={d.key}>{d.name}</option>)}
               </NativeSelect></label>}
           </CardHeader><CardContent className="space-y-2">
-            {design && <p className="text-xs text-muted-foreground">Previewing another design: Download PDF uses it too. Emails use the design chosen for the business under Companies.</p>}
+            {sealed && <p className="text-xs text-muted-foreground">This is the sealed original: it is downloaded, printed and emailed exactly like this.</p>}
+            {design && !sealed && <p className="text-xs text-muted-foreground">Previewing another design: Download PDF uses it too. Emails use the design chosen for the business under Companies.</p>}
             {pdfUrl ? <iframe title="Invoice PDF preview" src={pdfUrl} className="h-[720px] w-full rounded-lg border bg-white" /> : <div className="flex h-56 items-center justify-center rounded-lg border bg-muted/30 text-sm text-muted-foreground">{pdfError || "Preparing preview…"}</div>}
           </CardContent></Card>
         </div>
         <aside className="space-y-5">
-          {payable && invoice.bank && !["void", "paid", "credited"].includes(invoice.status) && (!invoice.bank.iban || invoice.bank.outdated) &&
+          {invoice.seal && <SealCard invoiceId={invoice.id} seal={invoice.seal} canCorrect={can("editor")} canCredit={canCredit} canCopy={invoice.document_kind !== "credit_note"} busy={busy}
+            onCredit={() => createFrom(`/invoices/${invoice.id}/credit-note`)} onCopy={() => createFrom(`/invoices/${invoice.id}/duplicate`, {})} />}
+          {!sealed && payable && invoice.bank && !["void", "paid", "credited"].includes(invoice.status) && (!invoice.bank.iban || invoice.bank.outdated) &&
             <BankDetailsCard invoiceId={invoice.id} bank={invoice.bank} issued={issued} canEdit={can("editor")} currency={invoice.currency} onSaved={() => { void reload(); setPdfVersion((v) => v + 1); }} />}
           <Card><CardHeader><CardTitle>Amounts</CardTitle></CardHeader><CardContent className="space-y-2.5 text-sm">
             {Number(invoice.discount_total) !== 0 && <div className="flex justify-between"><span className="text-muted-foreground">Discount included</span><span>{money(String(-Number(invoice.discount_total)), invoice.currency)}</span></div>}
@@ -241,7 +250,7 @@ function InvoiceDetailContent() {
               </ul>
             </div>}
             {invoice.status === "draft" && <Button className="mt-3 w-full" onClick={() => runAction(() => api.post(`/invoices/${invoice.id}/issue`))} loading={busy} disabled={blocking > 0}><Check /> Issue {title}</Button>}
-            {can("admin") && invoice.status !== "draft" && !["paid", "void", "credited", "converted"].includes(invoice.status) && <Button className="mt-3 w-full" variant="outline" onClick={() => { if (window.confirm("Void this invoice? The issued record will remain in history.")) void runAction(() => api.post(`/invoices/${invoice.id}/void`)); }} loading={busy}><Ban /> Void invoice</Button>}
+            {can("admin") && !sealed && invoice.status !== "draft" && !["paid", "void", "credited", "converted"].includes(invoice.status) && <Button className="mt-3 w-full" variant="outline" onClick={() => { if (window.confirm("Void this invoice? The issued record will remain in history.")) void runAction(() => api.post(`/invoices/${invoice.id}/void`)); }} loading={busy}><Ban /> Void invoice</Button>}
           </CardContent></Card>
           {canPay && <Card><CardHeader><CardTitle>Record a payment</CardTitle></CardHeader><CardContent>
             <p className="mb-3 text-xs leading-relaxed text-muted-foreground">Record a bank or cash payment. {invoice.pay_url ? "Payments through the iDEAL pay link are recorded by themselves." : "Connect Mollie under Companies to let customers pay online with iDEAL."}</p>
@@ -268,7 +277,7 @@ function InvoiceDetailContent() {
               {can("editor") && <Button size="sm" variant="outline" className="mt-2" loading={busy} onClick={() => runAction(async () => { await api.post(`/invoices/${invoice.id}/remind`); toast.success("Reminder sent"); })}><BellRing /> Send a reminder now</Button>}
             </div>
           </CardContent></Card>}
-          {payable && invoice.bank?.iban && !invoice.bank.outdated && !["void", "paid", "credited"].includes(invoice.status) &&
+          {!sealed && payable && invoice.bank?.iban && !invoice.bank.outdated && !["void", "paid", "credited"].includes(invoice.status) &&
             <BankDetailsCard invoiceId={invoice.id} bank={invoice.bank} issued={issued} canEdit={can("editor")} currency={invoice.currency} onSaved={() => { void reload(); setPdfVersion((v) => v + 1); }} />}
           {payable && issued && invoice.status !== "void" && <RecurringCard invoiceId={invoice.id} canEdit={can("editor")} />}
           {invoice.recurring_id && <p className="px-1 text-xs text-muted-foreground">Made automatically by a repeating invoice.</p>}
@@ -284,6 +293,8 @@ function InvoiceDetailContent() {
           </CardContent></Card>}
         </aside>
       </div>
+      <SealDialog invoiceId={invoice.id} open={sealOpen} onOpenChange={setSealOpen} draft={invoice.status === "draft"} title={title}
+        onSealed={() => { setDesign(""); void reload(); setPdfVersion((v) => v + 1); }} />
       <CompanyFormDialog open={fixing === "company" && !!companyRecord} onOpenChange={(o) => !o && setFixing(null)} company={companyRecord}
         onSaved={() => { void reloadCompany(); void reload(); setChecksVersion((v) => v + 1); setPdfVersion((v) => v + 1); }} />
       <CustomerEditDialog customerId={invoice.customer_id} open={fixing === "customer"} onOpenChange={(o) => !o && setFixing(null)}

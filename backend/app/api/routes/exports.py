@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.api.routes.expenses import _dict as expense_dict
 from app.api.routes.expenses import sales_for_period, vat_return
-from app.api.routes.invoicing import _company, _credited, _display_status, _load, _render_pdf
+from app.api.routes.invoicing import _company, _credited, _display_status, _load, _invoice_file
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models import Expense, Invoice, User
@@ -81,7 +81,7 @@ def accountant_export(company_id: uuid.UUID, year: int, quarter: int, db: Sessio
                          f"{inv.total:.2f}", f"{inv.paid_total:.2f}", _display_status(inv, credited=credited),
                          inv.vat_treatment])
             stem = _safe(inv.invoice_number or str(inv.id))
-            z.writestr(f"sales/pdf/{stem}.pdf", _render_pdf(db, inv))
+            z.writestr(f"sales/pdf/{stem}.pdf", _invoice_file(db, inv))
             z.writestr(f"sales/ubl/{stem}.xml", ubl_for(db, inv))
         z.writestr("sales/invoices.csv", _csv(rows))
 
