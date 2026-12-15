@@ -243,6 +243,54 @@ export interface DocumentDetail extends DocumentItem {
 
 export type ChangeStatus = "pending" | "approved" | "rejected";
 
+export type MarkKind = "check" | "cross" | "dot" | "circle" | "strike";
+
+/** A fillable field of a PDF form. */
+export interface FormField {
+  id: string;
+  xref: number;
+  name: string;
+  label: string;
+  type: "text" | "checkbox" | "radio" | "combobox" | "listbox" | "signature";
+  page: number;
+  rect: number[];
+  value: string;
+  on_state: string | null;
+  options: string[];
+  required: boolean;
+  readonly: boolean;
+  multiline: boolean;
+  comb: boolean;
+  editable_choice: boolean;
+  maxlen: number | null;
+  font_size: number | null;
+}
+
+/** A place on a flat (printed or scanned) form that is meant to be filled in. */
+export interface FormBlank {
+  id: string;
+  kind: "line" | "box" | "checkbox" | "comb";
+  page: number;
+  rect: number[];
+  label: string;
+  font_size: number;
+  cells?: number;
+}
+
+export interface FormInfo {
+  fields: FormField[];
+  blanks: FormBlank[];
+  xfa: boolean;
+  signed: boolean;
+  pages: number;
+}
+
+export interface FormProfile {
+  values: Record<string, string>;
+  extra: { label: string; value: string }[];
+  keys: string[];
+}
+
 export interface Change {
   id: string;
   page: number;
@@ -258,7 +306,15 @@ export interface Change {
   context: string;
   source: "field" | "rule" | "manual" | "find_replace" | "insert" | "whiteout" | "stamp" | "image" | "add_line";
   /** text (default), or a graphic: white-out box, image (logo/signature) or stamp */
-  kind?: "text" | "whiteout" | "image" | "stamp" | "add_line" | "move_area";
+  kind?: "text" | "whiteout" | "image" | "stamp" | "add_line" | "move_area" | "mark" | "comb" | "form_fill" | "form_flatten";
+  /** a tick, cross, dot, circle or strike-through drawn on the page */
+  mark?: MarkKind;
+  /** letter boxes: how many boxes the text is spread over, one character each */
+  comb_cells?: number;
+  /** a fillable PDF form field: its name in the form */
+  field_name?: string;
+  /** a blank on a flat form that this change fills in */
+  form_target?: number[];
   /** for a line added under the invoice table */
   line_values?: { description: string; quantity: string; unit_price: string; amount: string };
   /** every column of an added line, by its title */

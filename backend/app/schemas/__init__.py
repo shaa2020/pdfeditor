@@ -420,6 +420,7 @@ class ChangeUpdateIn(BaseModel):
     style_override: StyleOverrideIn | None = None
     rect: list[float] | None = Field(default=None, min_length=4, max_length=4)
     stamp_color: Literal["red", "green", "blue", "black"] | None = None
+    mark: Literal["check", "cross", "dot", "circle", "strike"] | None = None
 
 
 class StyleOverrideIn(BaseModel):
@@ -457,6 +458,54 @@ class ImageIn(GraphicIn):
     cover: bool = False  # white out what's underneath first (replacing a logo)
     keep_proportion: bool = True
     label: str = Field(default="Image", max_length=40)
+
+
+class FormFillValueIn(BaseModel):
+    name: str = Field(min_length=1, max_length=300)
+    value: str = Field(default="", max_length=2000)
+
+
+class FormFillIn(BaseModel):
+    fields: list[FormFillValueIn] = Field(min_length=1, max_length=500)
+
+
+class FormFlattenIn(BaseModel):
+    on: bool = True
+
+
+class MarkIn(GraphicIn):
+    mark: Literal["check", "cross", "dot", "circle", "strike"] = "check"
+    color: Literal["red", "green", "blue", "black"] = "black"
+
+
+class CombIn(GraphicIn):
+    text: str = Field(default="", max_length=200)
+    cells: int = Field(ge=1, le=200)
+    color: Literal["red", "green", "blue", "black"] = "black"
+
+
+class FillBlankIn(GraphicIn):
+    kind: Literal["line", "box", "checkbox", "comb"]
+    value: str = Field(default="", max_length=1000)  # for a tick box: "" = clear, anything else = tick
+    font_size: float | None = Field(default=None, gt=2, le=48)
+    cells: int | None = Field(default=None, ge=1, le=200)
+    label: str = Field(default="", max_length=120)
+
+
+class FormAutofillIn(BaseModel):
+    overwrite: bool = False  # also replace values already filled in
+    blanks: bool = True  # also write on the blank lines and boxes of a flat form
+    date_format: Literal["%d-%m-%Y", "%d/%m/%Y", "%Y-%m-%d", "%m/%d/%Y", "%d.%m.%Y"] = "%d-%m-%Y"
+
+
+class FormProfileExtraIn(BaseModel):
+    label: str = Field(max_length=80)
+    value: str = Field(max_length=300)
+
+
+class FormProfileIn(BaseModel):
+    values: dict[str, str] = Field(default_factory=dict)
+    extra: list[FormProfileExtraIn] = Field(default_factory=list, max_length=50)
 
 
 class ChangesReplaceIn(BaseModel):

@@ -1,8 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Calculator, Check, CheckCheck, Eraser, Image as ImageIcon, ListPlus, Move, RotateCcw, Stamp, Square, Trash2, Type, UserCheck, X } from "lucide-react";
-import type { Change, ChangeResult, JobItem, StampColor, StyleOverride } from "@/lib/types";
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Calculator, Check, CheckCheck, CheckSquare, ClipboardList, Eraser, Grid3x3, Layers, Image as ImageIcon, ListPlus, Move, RotateCcw, Stamp, Square, Trash2, Type, UserCheck, X } from "lucide-react";
+import type { Change, ChangeResult, JobItem, MarkKind, StampColor, StyleOverride } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
@@ -15,7 +15,10 @@ import { StyleControls } from "./page-tools";
 const SOURCE_LABEL: Record<string, string> = {
   field: "Field", rule: "Rule", manual: "Selected text", find_replace: "Find & replace", insert: "Added text",
   whiteout: "White-out", stamp: "Stamp", image: "Image", add_line: "New line", move_area: "Moved area",
+  mark: "Mark", comb: "Letter boxes", form: "Form field",
 };
+const isForm = (c: Change) => c.kind === "form_fill" || c.kind === "form_flatten";
+export const MARK_LABEL: Record<MarkKind, string> = { check: "Tick", cross: "Cross", dot: "Dot", circle: "Circle", strike: "Strike-through" };
 const isGraphic = (c: Change) => !!c.kind && c.kind !== "text" && c.kind !== "add_line";
 const isAddedLine = (c: Change) => c.kind === "add_line";
 const lineSummary = (c: Change) => {
@@ -32,6 +35,10 @@ function KindIcon({ change }: { change: Change }) {
   if (change.kind === "stamp") return <Stamp className={cls} />;
   if (change.kind === "whiteout") return <Square className={cls} />;
   if (change.kind === "move_area") return <Move className={cls} />;
+  if (change.kind === "mark") return <CheckSquare className={cls} />;
+  if (change.kind === "comb") return <Grid3x3 className={cls} />;
+  if (change.kind === "form_fill") return <ClipboardList className={cls} />;
+  if (change.kind === "form_flatten") return <Layers className={cls} />;
   if (change.kind === "add_line") return <ListPlus className={cls} />;
   if (change.auto === "totals") return <Calculator className={cls} />;
   if (change.source === "insert") return <Type className={cls} />;
@@ -93,7 +100,7 @@ export function ChangeList({
                 {isAddedLine(c) ? (
                   <span className="max-w-full truncate rounded bg-success/12 px-1 text-success">+ {lineSummary(c)}</span>
                 ) : isGraphic(c) ? (
-                  <div className="text-muted-foreground">{c.kind === "move_area" ? (c.dx || c.dy ? "Everything in the box moved" : "Not moved yet") : c.kind === "whiteout" ? "Area covered" : c.kind === "stamp" ? `“${c.new_text}”` : c.cover ? "Replaces what is underneath" : "Placed on top"}</div>
+                  <div className="text-muted-foreground">{c.kind === "move_area" ? (c.dx || c.dy ? "Everything in the box moved" : "Not moved yet") : c.kind === "form_flatten" ? "Values become part of the page" : c.kind === "form_fill" || c.kind === "comb" ? `“${c.new_text}”` : c.kind === "mark" ? "Drawn on the page" : c.kind === "whiteout" ? "Area covered" : c.kind === "stamp" ? `“${c.new_text}”` : c.cover ? "Replaces what is underneath" : "Placed on top"}</div>
                 ) : c.source === "insert" ? (
                   <span className="max-w-full truncate rounded bg-success/12 px-1 text-success">+ {c.new_text}</span>
                 ) : (
@@ -160,8 +167,15 @@ export function ChangeDetail({
       </div>
       <div className="text-xs text-muted-foreground">Page {change.page + 1}{change.ocr ? " · OCR text" : ""}{change.confidence != null ? ` · confidence ${Math.round(change.confidence)}%` : ""}</div>
 
-      {!readOnly && <MovePad title={moveTitle(change)} parts={moveParts(change)} busy={busy} onMove={(dx, dy, cell) => run(() => ia.update(change.id, cell ? { dx, dy, cell } : { dx, dy }))} />}
+      {!readOnly && !isForm(change) && <MovePad title={moveTitle(change)} parts={moveParts(change)} busy={busy} onMove={(dx, dy, cell) => run(() => ia.update(change.id, cell ? { dx, dy, cell } : { dx, dy }))} />}
 
+      {change.kind === "mark" && <MarkEditor change={change} readOnly={readOnly} onSave={(patch) => run(() => ia.update(change.id, patch))} />}
+      {(change.kind === "comb" || change.kind === "form_fill") && (
+        <FormValueEditor change={change} readOnly={readOnly} onSave={(v) => run(() => ia.update(change.id, { new_text: v }))} />
+      )}
+      {change.kind === "form_flatten" && (
+        <p className="text-sm text-muted-foreground">The filled-in values are written onto the page, so nobody can change them in a PDF reader. The form fields themselves are removed.</p>
+      )}
       {change.kind === "stamp" && <StampEditor change={change} readOnly={readOnly} onSave={(patch) => run(() => ia.update(change.id, patch))} />}
       {change.kind === "move_area" && (
         <p className="text-sm text-muted-foreground">Everything inside the box (text, lines and pictures) is cut out and drawn again where you move it. Use the arrows above.</p>
@@ -313,7 +327,7 @@ export function moveParts(c: Change): MovePart[] {
 
 export const moveTitle = (c: Change) =>
   isAddedLine(c) ? "Move this line" : c.kind === "image" ? "Move this image" : c.kind === "stamp" ? "Move this stamp"
-    : c.kind === "whiteout" ? "Move this box" : c.kind === "move_area" ? "Move this area" : "Move this text";
+    : c.kind === "whiteout" ? "Move this box" : c.kind === "mark" ? "Move this mark" : c.kind === "comb" ? "Move these letters" : c.kind === "move_area" ? "Move this area" : "Move this text";
 
 export const clampOffset = (v: number) => Math.max(-200, Math.min(200, Math.round(v * 10) / 10));
 
@@ -436,6 +450,58 @@ function StampEditor({ change, readOnly, onSave }: { change: Change; readOnly?: 
           <button key={c} type="button" disabled={readOnly} aria-label={c} onClick={() => onSave({ stamp_color: c })}
             className={cn("h-6 w-6 rounded-full border-2", (change.stamp_color ?? "red") === c ? "border-foreground" : "border-transparent")} style={{ background: STAMP_SWATCH[c] }} />
         ))}
+      </div>
+    </div>
+  );
+}
+
+const MARKS: MarkKind[] = ["check", "cross", "dot", "circle", "strike"];
+
+function MarkEditor({ change, readOnly, onSave }: { change: Change; readOnly?: boolean; onSave: (patch: { mark?: MarkKind; stamp_color?: StampColor }) => void }) {
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+        Mark
+        {MARKS.map((m) => (
+          <Button key={m} type="button" size="sm" variant={(change.mark ?? "check") === m ? "default" : "outline"} className="h-7 px-2 text-xs" disabled={readOnly} onClick={() => onSave({ mark: m })}>
+            {MARK_LABEL[m]}
+          </Button>
+        ))}
+      </div>
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        Colour
+        {STAMP_COLORS.map((c) => (
+          <button key={c} type="button" disabled={readOnly} aria-label={c} onClick={() => onSave({ stamp_color: c })}
+            className={cn("h-6 w-6 rounded-full border-2", (change.stamp_color ?? "black") === c ? "border-foreground" : "border-transparent")} style={{ background: STAMP_SWATCH[c] }} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function FormValueEditor({ change, readOnly, onSave }: { change: Change; readOnly?: boolean; onSave: (value: string) => void }) {
+  const [text, setText] = useState(change.new_text);
+  useEffect(() => setText(change.new_text), [change.id, change.new_text]);
+  const tick = change.kind === "form_fill" && change.field_type === "checkbox";
+  if (tick) {
+    const on = change.new_text !== "Off" && change.new_text !== "";
+    return (
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" className="size-4 accent-primary" checked={on} disabled={readOnly} onChange={(e) => onSave(e.target.checked ? "Yes" : "Off")} />
+        Ticked
+      </label>
+    );
+  }
+  if (change.kind === "form_fill" && change.field_type === "radio") {
+    return <p className="text-sm">Chosen option: <b>{change.new_text}</b>. Pick another one in the <b>Form</b> tab.</p>;
+  }
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor="form-value" className="text-xs text-muted-foreground">{change.kind === "comb" ? `Text (one character per box, ${change.comb_cells ?? ""} boxes)` : "Value"}</Label>
+      <div className="flex gap-2">
+        <Input id="form-value" value={text} maxLength={change.kind === "comb" ? change.comb_cells : 1000} disabled={readOnly} onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && text !== change.new_text) onSave(text); }} />
+        {!readOnly && text !== change.new_text && <Button size="sm" className="h-9" onClick={() => onSave(text)}>Save</Button>}
       </div>
     </div>
   );

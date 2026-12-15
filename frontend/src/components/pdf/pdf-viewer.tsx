@@ -16,7 +16,7 @@ export interface Highlight {
   id: string;
   page: number;
   rect: number[]; // PDF points, top-left origin (PyMuPDF coordinates)
-  tone?: "pending" | "approved" | "rejected" | "info" | "field" | "flagged";
+  tone?: "pending" | "approved" | "rejected" | "info" | "field" | "flagged" | "form";
   label?: string;
   active?: boolean;
 }
@@ -28,6 +28,7 @@ const TONES: Record<NonNullable<Highlight["tone"]>, string> = {
   rejected: "border-zinc-400 bg-zinc-400/10 border-dashed",
   info: "border-blue-500 bg-blue-500/10",
   field: "border-sky-500/70 bg-sky-400/10 hover:bg-sky-400/25",
+  form: "border-violet-500/80 border-dashed bg-violet-400/10 hover:bg-violet-400/30",
 };
 
 type PdfJs = typeof import("pdfjs-dist");

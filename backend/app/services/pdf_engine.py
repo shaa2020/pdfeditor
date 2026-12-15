@@ -1491,7 +1491,9 @@ def font_families() -> list[dict[str, str]]:
     return _families_cache
 
 
-GRAPHIC_KINDS = ("whiteout", "image", "stamp")
+GRAPHIC_KINDS = ("whiteout", "image", "stamp", "mark", "comb")
+# form changes act on the PDF's own form fields, not on the page content
+FORM_KINDS = ("form_fill", "form_flatten")
 
 STAMP_COLORS = {"red": (0.80, 0.11, 0.11), "green": (0.05, 0.50, 0.25), "blue": (0.10, 0.25, 0.70),
                 "black": (0.1, 0.1, 0.1)}
@@ -1590,6 +1592,17 @@ def _place_graphic(page: pymupdf.Page, ch: dict[str, Any]) -> ChangeResult:
         elif kind == "stamp":
             res.inserted_rect = [round(v, 2) for v in
                                  _draw_stamp(page, rect, ch.get("new_text") or "", ch.get("stamp_color") or "red")]
+        elif kind == "mark":
+            from app.services import forms
+
+            res.inserted_rect = forms.draw_mark(page, rect, ch.get("mark") or "check",
+                                                STAMP_COLORS.get(ch.get("stamp_color") or "black", STAMP_COLORS["black"]))
+        elif kind == "comb":
+            from app.services import forms
+
+            res.inserted_rect = forms.draw_comb(page, rect, ch.get("new_text") or "", int(ch.get("comb_cells") or 1),
+                                                STAMP_COLORS.get(ch.get("stamp_color") or "black", STAMP_COLORS["black"]),
+                                                ch.get("font_size"))
         res.applied = True
     except Exception as exc:
         res.error = str(exc)
@@ -2002,7 +2015,8 @@ def apply_changes(
     active = [c for c in changes if c.get("status") != "rejected"]
     added_lines = [c for c in active if c.get("kind") == "add_line"]
     moved_areas = [c for c in active if c.get("kind") == "move_area"]
-    active_edits = [c for c in active if c.get("kind") not in ("add_line", "move_area")]
+    form_changes = [c for c in active if c.get("kind") in FORM_KINDS]
+    active_edits = [c for c in active if c.get("kind") not in ("add_line", "move_area") + FORM_KINDS]
     pristine = open_pdf(data)
     work = open_pdf(data)
     resolver = FontResolver(work)
@@ -2128,6 +2142,12 @@ def apply_changes(
     # moved areas go last: whatever is in the box now (edits included) moves with it
     if moved_areas:
         all_results.update(_apply_moved_areas(work, moved_areas))
+
+    # form fields are filled last; flattening turns them into ordinary page content
+    if form_changes:
+        from app.services import forms
+
+        all_results.update(forms.apply_form_changes(work, form_changes, ChangeResult))
 
     out = io.BytesIO()
     work.save(out, garbage=3, deflate=True)

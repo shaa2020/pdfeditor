@@ -4,17 +4,18 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { ArrowLeft, Calculator, ListPlus, CheckCircle2, ChevronDown, Columns2, Columns3, GitCompareArrows, Send, ShieldAlert, ShieldCheck, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, ImagePlus, Keyboard, Maximize2, Minimize2, MoveHorizontal, Move, PenLine, Redo2, Square, Stamp, Undo2, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type, X } from "lucide-react";
+import { ArrowLeft, Calculator, CheckSquare, ClipboardList, CalendarDays, Circle as CircleIcon, X as XIcon, ListPlus, CheckCircle2, ChevronDown, Columns2, Columns3, GitCompareArrows, Send, ShieldAlert, ShieldCheck, Download, Eye, FileSearch, ListChecks, ChevronLeft, ChevronRight, Crop, Expand, ImagePlus, Keyboard, Maximize2, Minimize2, MoveHorizontal, Move, PenLine, Redo2, Square, Stamp, Undo2, ZoomIn, ZoomOut, Pencil, Plus, Replace, Save, ScanLine, Search, Type, X } from "lucide-react";
 import { api, download, fileUrl } from "@/lib/api";
 import { isStaleAnalysis } from "@/lib/format";
 import { driveOcr } from "@/lib/ocr";
-import type { ApprovalState, Change, ChangeResult, DetectedField, DocumentDetail, ItemCalculation, JobDetail, JobItem, StampColor, StyleOverride, TextLine, TotalsProposal } from "@/lib/types";
+import type { FormBlank, FormField, FormInfo, MarkKind, ApprovalState, Change, ChangeResult, DetectedField, DocumentDetail, ItemCalculation, JobDetail, JobItem, StampColor, StyleOverride, TextLine, TotalsProposal } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/auth-provider";
 import { ErrorBox, Notice, StatusBadge, ValidationList } from "@/components/common";
 import { ChangeDetail, ChangeList, DecisionBar, changeTitle, moveParts, moveTitle } from "@/components/editor/change-panels";
 import { InlineEditor, MoveBar, ShortcutsDialog, SignatureDialog, StyleControls, downscaleImage, intToHex } from "@/components/editor/page-tools";
 import { changeTone, changesKey, itemApi } from "@/components/editor/item-actions";
+import { FormPanel, blankChange, fieldValue, formHighlights, todayText } from "@/components/editor/form-panel";
 import { CalcNotes, CalculationTable } from "@/components/editor/calculation-table";
 import { TableColumnsDialog } from "@/components/editor/table-columns-dialog";
 import { AddLineDialog } from "@/components/editor/add-line-dialog";
@@ -39,16 +40,20 @@ type Selection =
   | null;
 
 /** Page tools: drag to select text, click to add text, drag to white-out or place an image/stamp. */
-type Tool = "area" | "move" | "text" | "whiteout" | "stamp" | "image";
+type Tool = "area" | "move" | "text" | "whiteout" | "stamp" | "image" | "mark";
 type PendingGraphic =
   | { kind: "stamp"; text: string; color: StampColor }
-  | { kind: "image"; dataUrl: string; aspect: number; label: string; cover: boolean };
+  | { kind: "image"; dataUrl: string; aspect: number; label: string; cover: boolean }
+  | { kind: "mark"; mark: MarkKind }
+  | { kind: "text"; text: string };
 /** Text being edited directly on the page. */
 type Inline = { page: number; rect: number[]; text: string; multiline?: boolean } & (
   | { mode: "field"; field: DetectedField }
   | { mode: "line"; line: TextLine }
   | { mode: "change"; change: Change }
   | { mode: "insert"; x: number; y: number }
+  | { mode: "form"; formField: FormField }
+  | { mode: "blank"; blank: FormBlank }
 );
 
 const STAMPS: { text: string; color: StampColor }[] = [
@@ -94,6 +99,10 @@ export default function SingleEditorPage() {
   const [insertStyle, setInsertStyle] = useState<StyleOverride>({ font: "Helvetica", size: 10, color: 0 });
   const [viewInfo, setViewInfo] = useState({ numPages: 0, scale: 1 });
   const [signatureOpen, setSignatureOpen] = useState(false);
+  const [signTarget, setSignTarget] = useState<{ page: number; rect: number[] } | null>(null);
+  const [formInfo, setFormInfo] = useState<FormInfo | null>(null);
+  const [formLoading, setFormLoading] = useState(false);
+  const [formFocus, setFormFocus] = useState<{ page: number; rect: number[] } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [proposals, setProposals] = useState<TotalsProposal[]>([]);
   const [calc, setCalc] = useState<ItemCalculation | null>(null);
@@ -159,6 +168,28 @@ export default function SingleEditorPage() {
       cancelled = true;
     };
   }, [documentId, can, startKey]);
+
+  // form fields and blanks: looked up the first time the Form tab is opened
+  useEffect(() => setFormInfo(null), [ia]);
+  const loadForm = useCallback(async () => {
+    if (!ia) return;
+    setFormLoading(true);
+    try {
+      setFormInfo(await ia.form());
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not read the form");
+    } finally {
+      setFormLoading(false);
+    }
+  }, [ia]);
+  useEffect(() => {
+    if (tab === "form" && ia && !formInfo && !formLoading) loadForm();
+  }, [tab, ia, formInfo, formLoading, loadForm]);
+  useEffect(() => {
+    if (!formFocus) return;
+    const t = setTimeout(() => setFormFocus(null), 2500);
+    return () => clearTimeout(t);
+  }, [formFocus]);
 
   // refresh preview results whenever the change set changes
   useEffect(() => {
@@ -338,7 +369,7 @@ export default function SingleEditorPage() {
   const [moveClosed, setMoveClosed] = useState<string | null>(null);
   const moveBar = (ctx: OverlayContext) => {
     const c = activeChange;
-    if (!c || !ia || locked || savedSrc || moveClosed === c.id || ctx.page !== c.page) return null;
+    if (!c || !ia || locked || savedSrc || moveClosed === c.id || ctx.page !== c.page || c.kind === "form_fill" || c.kind === "form_flatten") return null;
     const dx = c.dx || 0, dy = c.dy || 0;
     const rect = resultFor(c.id)?.inserted_rect ?? [c.rect[0] + dx, c.rect[1] + dy, c.rect[2] + dx, c.rect[3] + dy];
     return (
@@ -357,13 +388,19 @@ export default function SingleEditorPage() {
       label: isTextChange(c) ? `${c.original_text} → ${c.new_text}` : changeTitle(c),
       active: activeChange?.id === c.id,
     }));
+    if (tab === "form") {
+      hs.push(...formHighlights(formInfo, changes));
+      if (formFocus) hs.push({ id: "form-focus", page: formFocus.page, rect: formFocus.rect, tone: "info", active: true });
+      if (selection?.kind === "area") hs.push({ id: "area", page: selection.page, rect: selection.rect, tone: "info", active: true });
+      return hs;
+    }
     const changed = new Set(changes.map((c) => `${c.page}:${c.rect.join(",")}`));
     fields.filter((f) => !changed.has(`${f.page}:${f.rect.join(",")}`)).forEach((f) =>
       hs.push({ id: `f:${f.id}`, page: f.page, rect: f.rect, tone: "field", label: `${f.label}: ${f.value}`, active: selection?.kind === "field" && selection.field.id === f.id }),
     );
     if (selection?.kind === "area") hs.push({ id: "area", page: selection.page, rect: selection.rect, tone: "info", active: true });
     return hs;
-  }, [changes, fields, selection, activeChange]);
+  }, [changes, fields, selection, activeChange, tab, formInfo, formFocus]);
 
   const previewHighlights: Highlight[] = useMemo(
     () =>
@@ -380,7 +417,29 @@ export default function SingleEditorPage() {
     if (locked || !isTextChange(c)) return;
     setInline({ mode: "change", change: c, page: c.page, rect: c.rect, text: c.new_text, multiline: c.new_text.includes("\n") || c.original_text.includes("\n") });
   };
+  const fillForm = (name: string, value: string) => (ia ? run(() => ia.formFill([{ name, value }])) : undefined);
+  const fillBlank = (b: FormBlank, value: string) =>
+    !ia ? undefined : run(() => api.post<JobItem>(`${ia.base}/changes/fill-blank`, { page: b.page, rect: b.rect, kind: b.kind, value, font_size: b.font_size, cells: b.cells ?? null, label: b.label }));
+  const onFormClick = (hid: string) => {
+    if (!formInfo || locked) return;
+    if (hid.startsWith("ff:")) {
+      const f = formInfo.fields.find((x) => `ff:${x.xref}` === hid);
+      if (!f) return;
+      if (f.type === "checkbox") fillForm(f.name, fieldValue(f, changes) !== "Off" && fieldValue(f, changes) ? "Off" : "Yes");
+      else if (f.type === "radio") { if (f.on_state) fillForm(f.name, f.on_state); }
+      else if (f.type === "signature") { setSignTarget({ page: f.page, rect: f.rect }); setSignatureOpen(true); }
+      else if (f.type === "text" || (f.type === "combobox" && f.editable_choice)) {
+        setInline({ mode: "form", formField: f, page: f.page, rect: f.rect, text: fieldValue(f, changes), multiline: f.multiline });
+      } else document.getElementById(`form-field-${f.xref}-in`)?.focus();
+      return;
+    }
+    const b = formInfo.blanks.find((x) => `fb:${x.id}` === hid);
+    if (!b) return;
+    if (b.kind === "checkbox") fillBlank(b, blankChange(b, changes) ? "" : "x");
+    else setInline({ mode: "blank", blank: b, page: b.page, rect: b.rect, text: blankChange(b, changes)?.new_text ?? "", multiline: b.kind === "box" && b.rect[3] - b.rect[1] > 30 });
+  };
   const onHighlight = (hid: string) => {
+    if (hid.startsWith("ff:") || hid.startsWith("fb:")) return onFormClick(hid);
     if (hid.startsWith("c:")) {
       const c = changes.find((x) => x.id === hid.slice(2));
       setSelection({ kind: "change", id: hid.slice(2) });
@@ -428,6 +487,12 @@ export default function SingleEditorPage() {
       it = await run(() => ia.addRegion(cur.page, cur.rect, value));
       const created = it?.changes.find((c) => !before.has(c.id));
       if (created) setSelection({ kind: "change", id: created.id });
+    } else if (cur.mode === "form") {
+      if (value === fieldValue(cur.formField, changes)) return setInline(null);
+      it = await fillForm(cur.formField.name, value);
+    } else if (cur.mode === "blank") {
+      if (value === (blankChange(cur.blank, changes)?.new_text ?? "")) return setInline(null);
+      it = await fillBlank(cur.blank, value);
     } else if (cur.mode === "change") {
       if (value === cur.change.new_text) return setInline(null);
       it = await run(() => ia.update(cur.change.id, { new_text: value }));
@@ -447,7 +512,7 @@ export default function SingleEditorPage() {
     setInline(null);
     setCompare(false);
     if (!split && single === "preview") setSingle("original");
-    setTool((cur) => (cur === t && t !== "image" && t !== "stamp" ? null : t));
+    setTool((cur) => (cur === t && t !== "image" && t !== "stamp" && t !== "mark" ? null : t));
   };
   // pick up everything in a box, then move it with the arrows
   const startMove = async (p: number, rect: number[]) => {
@@ -463,17 +528,25 @@ export default function SingleEditorPage() {
     else if (tool === "whiteout") await run(() => ia.whiteout(p, rect), "White-out added. Review it before saving");
     else if (tool === "stamp" && placing?.kind === "stamp") await run(() => ia.stamp(p, rect, placing.text, placing.color), "Stamp added. Review it before saving");
     else if (tool === "image" && placing?.kind === "image") await run(() => ia.image(p, rect, placing.dataUrl, { cover: placing.cover, label: placing.label }), `${placing.label} added. Review it before saving`);
+    else if (tool === "mark" && placing?.kind === "mark") await run(() => ia.mark(p, rect, placing.mark));
     setPlacing(null);
   };
   const onArea = (p: number, rect: number[]) => {
     if (tool === "area" || tool === null) onSelectArea(p, rect);
+    else if (tool === "text" && placing?.kind === "text") { insertPreset(p, rect[0], rect[3] - (rect[3] - rect[1]) * 0.2); setPlacing(null); }
     else if (tool === "text") setInline({ mode: "insert", page: p, x: rect[0], y: rect[3], rect: [rect[0], rect[1], Math.max(rect[2], rect[0] + 120), rect[3]], text: "" });
     else placeGraphic(p, rect);
     setTool(null);
   };
   const onPoint = (p: number, x: number, y: number) => {
     const size = insertStyle.size ?? 10;
-    if (tool === "text") setInline({ mode: "insert", page: p, x, y: y + size * 0.35, rect: [x, y - size * 0.65, x + 140, y + size * 0.45], text: "" });
+    if (tool === "text" && placing?.kind === "text") { insertPreset(p, x, y + size * 0.35); setPlacing(null); }
+    else if (tool === "mark" && placing?.kind === "mark") {
+      const m = placing.mark;
+      const [w, h] = m === "circle" ? [44, 18] : m === "strike" ? [60, 8] : [11, 11];
+      placeGraphic(p, [x - w / 2, y - h / 2, x + w / 2, y + h / 2]);
+    }
+    else if (tool === "text") setInline({ mode: "insert", page: p, x, y: y + size * 0.35, rect: [x, y - size * 0.65, x + 140, y + size * 0.45], text: "" });
     else if (tool === "stamp") placeGraphic(p, [x - 70, y - 25, x + 70, y + 25]);
     else if (tool === "image" && placing?.kind === "image") {
       const w = 150, h = w / placing.aspect;
@@ -481,10 +554,20 @@ export default function SingleEditorPage() {
     }
     setTool(null);
   };
+  const insertPreset = async (p: number, x: number, y: number) => {
+    if (!ia || placing?.kind !== "text") return;
+    const before = new Set(changes.map((c) => c.id));
+    const it = await run(() => ia.insertText({ page: p, x, y, text: placing.text, font: insertStyle.font ?? "Helvetica", size: insertStyle.size ?? 10, color: insertStyle.color ?? 0, bold: !!insertStyle.bold, italic: !!insertStyle.italic }));
+    const created = it?.changes.find((c) => !before.has(c.id));
+    if (created) setSelection({ kind: "change", id: created.id });
+  };
+  const startMark = (mark: MarkKind) => { setPlacing({ kind: "mark", mark }); startTool("mark"); };
+  const startPreset = (text: string) => { if (!text) return; setPlacing({ kind: "text", text }); startTool("text"); };
   const toolHint: Record<Tool, string> = {
     area: "Drag a box over the text you want to replace.",
     move: "Drag a box around what you want to move.",
-    text: "Click where the new text should start.",
+    text: placing?.kind === "text" ? `Click where “${placing.text}” should go.` : "Click where the new text should start.",
+    mark: placing?.kind === "mark" && placing.mark === "circle" ? "Drag a box around the answer to circle it." : placing?.kind === "mark" && placing.mark === "strike" ? "Drag over the words to strike them through." : "Click the box to mark it, or drag to choose the size.",
     whiteout: "Drag a box over what you want to hide. Text under it is removed.",
     stamp: `Click or drag where the “${placing?.kind === "stamp" ? placing.text : ""}” stamp should go.`,
     image: `Drag a box (or click) where the ${placing?.kind === "image" ? placing.label.toLowerCase() : "image"} should go. It keeps its proportions.`,
@@ -506,6 +589,12 @@ export default function SingleEditorPage() {
   };
   const onSignature = (dataUrl: string) => {
     setSignatureOpen(false);
+    const target = signTarget;
+    setSignTarget(null);
+    if (target && ia) {
+      run(() => ia.image(target.page, target.rect, dataUrl, { label: "Signature" }), "Signature added. Review it before saving");
+      return;
+    }
     const img = new Image();
     img.onload = () => {
       setPlacing({ kind: "image", dataUrl, aspect: img.width / img.height, label: "Signature", cover: false });
@@ -668,7 +757,7 @@ export default function SingleEditorPage() {
           {toolBtn("whiteout", Square, "White-out", "Hide part of the page", "W")}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant={tool === "image" || tool === "stamp" ? "default" : "ghost"} size="sm" className="md:h-7 gap-1 md:px-2" title="Insert an image, signature or stamp">
+              <Button variant={tool === "image" || tool === "stamp" || tool === "mark" ? "default" : "ghost"} size="sm" className="md:h-7 gap-1 md:px-2" title="Insert an image, signature or stamp">
                 <ImagePlus /> <span className="hidden 2xl:inline">Insert</span> <ChevronDown className="!size-3 opacity-60" />
               </Button>
             </DropdownMenuTrigger>
@@ -676,6 +765,13 @@ export default function SingleEditorPage() {
               <DropdownMenuItem onSelect={() => pickImage(false)}><ImagePlus /> Image…</DropdownMenuItem>
               <DropdownMenuItem onSelect={() => pickImage(true)}><Replace /> Replace logo…</DropdownMenuItem>
               <DropdownMenuItem onSelect={() => setSignatureOpen(true)}><PenLine /> Signature…</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>Forms</DropdownMenuLabel>
+              <DropdownMenuItem onSelect={() => startMark("check")}><CheckSquare /> Tick</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => startMark("cross")}><XIcon /> Cross</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => startMark("circle")}><CircleIcon /> Circle an answer</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => startPreset(todayText())}><CalendarDays /> Today&apos;s date</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => { setTab("form"); detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}><ClipboardList /> Fill in form…</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuLabel>Stamps</DropdownMenuLabel>
               {STAMPS.map((st) => (
@@ -703,7 +799,7 @@ export default function SingleEditorPage() {
       selecting={tool !== null}
       onSelectingChange={(on) => !on && setTool(null)}
       selectHint={tool ? toolHint[tool] : undefined}
-      onPickPoint={tool === "text" || tool === "stamp" || tool === "image" ? onPoint : undefined}
+      onPickPoint={tool === "text" || tool === "stamp" || tool === "image" || tool === "mark" ? onPoint : undefined}
       textTargets={locked ? undefined : textTargets}
       onTextTargetClick={onTextTarget}
       renderOverlay={(ctx) =>
@@ -714,13 +810,14 @@ export default function SingleEditorPage() {
             initial={inline.text}
             multiline={inline.multiline}
             busy={busy}
-            placeholder={inline.mode === "insert" ? "Type the new text" : undefined}
-            submitLabel={inline.mode === "insert" ? "Add" : "Save"}
+            placeholder={inline.mode === "insert" ? "Type the new text" : inline.mode === "form" || inline.mode === "blank" ? "Type your answer" : undefined}
+            submitLabel={inline.mode === "insert" ? "Add" : inline.mode === "form" || inline.mode === "blank" ? "Fill in" : "Save"}
             fontColor={inline.mode === "insert" ? insertColor : undefined}
+            fontSize={inline.mode === "blank" ? inline.blank.font_size : inline.mode === "form" ? inline.formField.font_size || 11 : undefined}
             onSubmit={(t) => submitInline(t)}
             onCancel={() => setInline(null)}
             onDelete={inline.mode === "insert" ? undefined : () => submitInline("", true)}
-            onMore={inline.mode === "insert" ? undefined : () => { setInline(null); setTab("edit"); detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}
+            onMore={inline.mode === "insert" || inline.mode === "form" || inline.mode === "blank" ? undefined : () => { setInline(null); setTab("edit"); detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}
             toolbar={inline.mode === "insert" ? <StyleControls compact value={insertStyle} onChange={(p) => setInsertStyle((s) => ({ ...s, ...p }))} /> : undefined}
           />
         ) : null
@@ -876,7 +973,7 @@ export default function SingleEditorPage() {
       )}
 
       <input ref={imageInput} type="file" accept="image/png,image/jpeg" className="hidden" onChange={(e) => { onImageFile(e.target.files?.[0]); e.target.value = ""; }} />
-      <SignatureDialog open={signatureOpen} onOpenChange={setSignatureOpen} onDone={onSignature} />
+      <SignatureDialog open={signatureOpen} onOpenChange={(o) => { setSignatureOpen(o); if (!o) setSignTarget(null); }} onDone={onSignature} />
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       {ia && !locked && (
         <AddLineDialog open={addLineOpen} onOpenChange={setAddLineOpen} ia={ia} fieldsKey={fields.length} anchor={lineAnchor}
@@ -956,8 +1053,8 @@ export default function SingleEditorPage() {
         {/* tools */}
         <Card ref={detailRef} className={cn("flex scroll-mt-32 flex-col overflow-hidden md:scroll-mt-6 lg:sticky lg:top-4", focus ? "lg:h-[calc(100dvh-84px)]" : "lg:h-[calc(100dvh-182px)]")}>
           <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">
-            <TabsList className="m-2 mb-0 grid h-auto shrink-0 grid-cols-6 overflow-visible">
-              {([["edit", "Edit", Pencil], ["fields", "Fields", ListChecks], ["text", "Text", Type], ["replace", "Replace", Replace]] as const).map(([v, label, Icon]) => (
+            <TabsList className="m-2 mb-0 grid h-auto shrink-0 grid-cols-7 overflow-visible">
+              {([["edit", "Edit", Pencil], ["form", "Form", ClipboardList], ["fields", "Fields", ListChecks], ["text", "Text", Type], ["replace", "Replace", Replace]] as const).map(([v, label, Icon]) => (
                 <TabsTrigger key={v} value={v} className="h-auto min-w-0 flex-col gap-0.5 px-1 py-1.5 text-[11px] max-md:h-auto max-md:min-h-12 max-md:text-[11px]"><Icon className="!size-4" /> {label}</TabsTrigger>
               ))}
               <TabsTrigger value="checks" className="relative h-auto min-w-0 flex-col gap-0.5 px-1 py-1.5 text-[11px] max-md:h-auto max-md:min-h-12 max-md:text-[11px]">
@@ -1015,6 +1112,12 @@ export default function SingleEditorPage() {
                       ))}
                     </ol>
                     {!locked && ia && (
+                      <button type="button" onClick={() => setTab("form")} className="flex w-full items-center gap-2 rounded-lg border p-3 text-left hover:bg-accent">
+                        <ClipboardList className="h-4 w-4 text-primary" />
+                        <span className="flex-1"><span className="font-medium">Fill in a form</span><span className="block text-xs text-muted-foreground">Type in the form&apos;s fields or blank lines, tick boxes, sign, or fill it with your saved details</span></span>
+                      </button>
+                    )}
+                    {!locked && ia && (
                       <button type="button" onClick={() => setCalcOpen(true)} className="flex w-full items-center gap-2 rounded-lg border p-3 text-left hover:bg-accent">
                         <Calculator className="h-4 w-4 text-primary" />
                         <span className="flex-1"><span className="font-medium">Change amounts, prices or weights</span><span className="block text-xs text-muted-foreground">Open the calculator: edit any figure and the totals follow</span></span>
@@ -1030,6 +1133,22 @@ export default function SingleEditorPage() {
                     </button>
                   </div>
                 )}
+              </TabsContent>
+              <TabsContent value="form" className="mt-0">
+                <FormPanel
+                  ia={ia}
+                  info={formInfo}
+                  loading={formLoading}
+                  changes={changes}
+                  locked={locked}
+                  busy={busy}
+                  run={run}
+                  onReload={loadForm}
+                  onFocusSpot={(p, rect) => { setPage(p); setFormFocus({ page: p, rect }); }}
+                  onPlaceMark={startMark}
+                  onPlaceText={startPreset}
+                  onSign={(p, rect) => { setSignTarget(p >= 0 ? { page: p, rect } : null); setSignatureOpen(true); }}
+                />
               </TabsContent>
               <TabsContent value="fields" className="mt-0">
                 <FieldPanel onSetColumns={can("editor") && !locked ? () => setColumnsOpen(true) : undefined} fields={fields} changes={changes} selectedId={selection?.kind === "field" ? selection.field.id : null} onSelect={(f) => { setSelection({ kind: "field", field: f }); setPage(f.page); }} />

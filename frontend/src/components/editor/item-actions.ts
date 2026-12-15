@@ -1,5 +1,5 @@
 import { api } from "@/lib/api";
-import type { ApprovalState, CalcCellOut, CalcSheet, Change, ItemCalculation, ItemChecks, JobDetail, JobItem, LineAnchor, LineInfo, StampColor, StyleOverride, TotalsProposal } from "@/lib/types";
+import type { FormInfo, MarkKind, ApprovalState, CalcCellOut, CalcSheet, Change, ItemCalculation, ItemChecks, JobDetail, JobItem, LineAnchor, LineInfo, StampColor, StyleOverride, TotalsProposal } from "@/lib/types";
 
 /** API helpers for editing a single job item (single editor and bulk review share them). */
 export function itemApi(jobId: string, itemId: string) {
@@ -17,7 +17,7 @@ export function itemApi(jobId: string, itemId: string) {
       api.post<JobItem>(`${base}/changes/find-replace`, body),
     update: (
       changeId: string,
-      patch: Partial<Pick<Change, "status" | "new_text" | "align" | "mode" | "dx" | "dy" | "rect" | "stamp_color">> & {
+      patch: Partial<Pick<Change, "status" | "new_text" | "align" | "mode" | "dx" | "dy" | "rect" | "stamp_color" | "mark">> & {
         font_size?: number | null;
         style_override?: StyleOverride;
         /** with dx/dy: move only this part (column) of an added line */
@@ -32,6 +32,15 @@ export function itemApi(jobId: string, itemId: string) {
       api.post<JobItem>(`${base}/changes/stamp`, { page, rect, text, color }),
     image: (page: number, rect: number[], dataUrl: string, opts: { cover?: boolean; label?: string } = {}) =>
       api.post<JobItem>(`${base}/changes/image`, { page, rect, data_url: dataUrl, cover: !!opts.cover, label: opts.label ?? "Image" }),
+    form: () => api.get<FormInfo>(`${base}/form`),
+    formFill: (fields: { name: string; value: string }[]) => api.post<JobItem>(`${base}/changes/form-fill`, { fields }),
+    formFlatten: (on: boolean) => api.post<JobItem>(`${base}/changes/form-flatten`, { on }),
+    mark: (page: number, rect: number[], mark: MarkKind, color: StampColor = "black") =>
+      api.post<JobItem>(`${base}/changes/mark`, { page, rect, mark, color }),
+    comb: (page: number, rect: number[], cells: number, text: string) =>
+      api.post<JobItem>(`${base}/changes/comb`, { page, rect, cells, text }),
+    autofill: (body: { overwrite?: boolean; blanks?: boolean; date_format?: string } = {}) =>
+      api.post<{ item: JobItem; filled: { label: string; key: string; value: string }[]; missing: string[] }>(`${base}/form-autofill`, body),
     lineInfo: () => api.get<LineInfo>(`${base}/lines`),
     lineInfoAt: (anchor: LineAnchor) => api.post<LineInfo>(`${base}/lines/info`, { anchor }),
     addLine: (body: { values: Record<string, string>; anchor?: LineAnchor }) => api.post<JobItem>(`${base}/lines`, body),
@@ -53,7 +62,7 @@ export function itemApi(jobId: string, itemId: string) {
 }
 
 export function changesKey(changes: Change[]): string {
-  const raw = JSON.stringify(changes.map((c) => [c.id, c.status, c.new_text, c.align, c.mode, c.dx, c.dy, c.font_size, c.style_override, c.rect, c.stamp_color]));
+  const raw = JSON.stringify(changes.map((c) => [c.id, c.status, c.new_text, c.align, c.mode, c.dx, c.dy, c.font_size, c.style_override, c.rect, c.stamp_color, c.mark]));
   let h = 0;
   for (let i = 0; i < raw.length; i++) h = (Math.imul(31, h) + raw.charCodeAt(i)) | 0;
   return `${changes.length}-${(h >>> 0).toString(36)}`;

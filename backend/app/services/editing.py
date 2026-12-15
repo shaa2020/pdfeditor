@@ -211,7 +211,10 @@ def change_graphic(item: EditingJobItem, kind: str, page: int, rect: list[float]
     y0, y1 = sorted((max(0.0, y0), min(h, y1)))
     if x1 - x0 < 2 or y1 - y0 < 2:
         raise ValueError("The area is too small.")
-    labels = {"move_area": "Moved area", "whiteout": "White-out", "stamp": f"Stamp: {kw.get('new_text', '')}", "image": kw.pop("label", "Image")}
+    marks = {"check": "Tick", "cross": "Cross", "dot": "Dot", "circle": "Circle", "strike": "Strike-through"}
+    labels = {"move_area": "Moved area", "whiteout": "White-out", "stamp": f"Stamp: {kw.get('new_text', '')}",
+              "image": kw.pop("label", "Image"), "mark": marks.get(kw.get("mark") or "check", "Mark"),
+              "comb": f"Letter boxes: {kw.get('new_text', '')}"}
     return _base_change(page, [x0, y0, x1, y1], kind=kind, source=kind, field_label=labels[kind], **kw)
 
 

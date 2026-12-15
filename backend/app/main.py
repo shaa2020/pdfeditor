@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError
 
 from app.api.routes import (approvals, auth, automation, backups, companies, dashboard, documents, expenses, exports,
-                            invoicing, jobs, payments, sealing, templates)
+                            forms, invoicing, jobs, payments, sealing, templates)
 from app.core.config import get_settings
 from app.services import ocr as ocr_service
 
@@ -77,7 +77,8 @@ async def validation_handler(request: Request, exc: RequestValidationError):
 
 
 for r in (auth.router, approvals.router, companies.router, documents.router, jobs.router, templates.router, dashboard.router,
-          invoicing.router, backups.router, payments.router, automation.router, expenses.router, exports.router, sealing.router):
+          invoicing.router, backups.router, payments.router, automation.router, expenses.router, exports.router, sealing.router,
+          forms.router):
     app.include_router(r)
 
 

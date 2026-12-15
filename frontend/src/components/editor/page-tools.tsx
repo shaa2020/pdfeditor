@@ -110,6 +110,7 @@ export function InlineEditor({
   submitLabel = "Save",
   toolbar,
   fontColor,
+  fontSize,
 }: {
   ctx: OverlayContext;
   rect: number[];
@@ -124,6 +125,8 @@ export function InlineEditor({
   submitLabel?: string;
   toolbar?: React.ReactNode;
   fontColor?: string;
+  /** the text size on the page (points); by default the box's height decides */
+  fontSize?: number;
 }) {
   const [text, setText] = useState(initial);
   const ref = useRef<HTMLTextAreaElement & HTMLInputElement>(null);
@@ -136,7 +139,8 @@ export function InlineEditor({
   }, [initial, rect]);
   const pos = ctx.toViewport(rect);
   if (!pos) return null;
-  const fontPx = Math.max(11, Math.min(28, pos.height * 0.78));
+  const scale = pos.height / Math.max(1, rect[3] - rect[1]);
+  const fontPx = fontSize ? Math.max(14, Math.min(22, fontSize * scale * 1.15)) : Math.max(11, Math.min(28, pos.height * 0.78));
   const rows = Math.max(1, text.split("\n").length);
   const keyDown = (e: React.KeyboardEvent) => {
     e.stopPropagation();
