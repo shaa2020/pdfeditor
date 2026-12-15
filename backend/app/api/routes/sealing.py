@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -39,6 +39,8 @@ MAX_VERIFY_BYTES = 10 * 1024 * 1024
 class SealIn(BaseModel):
     # The person confirmed that sealing is permanent.
     confirm: bool = False
+    # How strongly the stamp shows, in percent: 20 is faint, 100 is solid. Fixed once sealed.
+    visibility: int = Field(seal.DEFAULT_VISIBILITY, ge=20, le=100)
 
 
 @router.post("/api/invoices/{invoice_id}/seal")
@@ -66,7 +68,7 @@ def seal_invoice(invoice_id: uuid.UUID, body: SealIn, request: Request, db: Sess
     key, private_pem = seal.company_key(db, company)
     kind = nl_types.get_type(invoice.invoice_type).en.lower()
     try:
-        stamped = seal.add_stamp(_render_pdf(db, invoice), sealed_at)
+        stamped = seal.add_stamp(_render_pdf(db, invoice), sealed_at, body.visibility)
         signed = seal.sign(stamped, key, private_pem, signer_name=(company.legal_name or company.name),
                            reason=f"Sealed {kind} {invoice.invoice_number}")
     except Exception as exc:  # noqa: BLE001
@@ -89,7 +91,8 @@ def seal_invoice(invoice_id: uuid.UUID, body: SealIn, request: Request, db: Sess
     invoice.seal_sha256 = digest
     invoice.seal_cert_fingerprint = key.fingerprint
     audit(db, user, "invoice.sealed", "invoice", invoice.id, company_id=company.id,
-          details={"sha256": digest, "certificate_sha256": key.fingerprint, "file": file_key},
+          details={"sha256": digest, "certificate_sha256": key.fingerprint, "file": file_key,
+                   "stamp_visibility": body.visibility},
           summary=f"Sealed {kind} {invoice.invoice_number}", request=request)
     db.commit()
     db.refresh(invoice)

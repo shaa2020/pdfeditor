@@ -98,6 +98,11 @@ def root():
 def health(deep: bool = False):
     out = {"status": "ok", "ocr_available": ocr_service.ocr_available(), "task_backend": settings.task_backend,
            "max_upload_mb": settings.max_direct_upload_mb if settings.storage_backend == "supabase" else settings.max_upload_mb, "max_batch_files": settings.max_batch_files}
+    try:
+        import pyhanko.sign  # noqa: F401  (signing sealed invoices)
+        out["seal_available"] = True
+    except Exception:  # noqa: BLE001
+        out["seal_available"] = False
     if deep:
         # Connectivity check for operators: reports ok/error only, never details.
         from sqlalchemy import text

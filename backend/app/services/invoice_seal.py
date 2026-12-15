@@ -136,25 +136,32 @@ def find_spot(page: fitz.Page, w: float = STAMP_W, h: float = STAMP_H) -> fitz.R
     return None
 
 
-def _draw_stamp(page: fitz.Page, rect: fitz.Rect, sealed_at: datetime) -> None:
+DEFAULT_VISIBILITY = 60  # percent: clearly visible without drawing the eye away from the invoice
+
+
+def _draw_stamp(page: fitz.Page, rect: fitz.Rect, sealed_at: datetime, visibility: int = DEFAULT_VISIBILITY) -> None:
+    """The stamp, see-through by `visibility` percent (20 = faint, 100 = solid)."""
+    o = max(20, min(100, int(visibility))) / 100
     shape = page.new_shape()
     shape.draw_rect(rect, radius=0.12)
-    shape.finish(color=GREEN, fill=TINT, width=1.4)
+    shape.finish(color=GREEN, fill=TINT, width=1.4, stroke_opacity=o, fill_opacity=o)
     inner = rect + (3, 3, -3, -3)
     shape.draw_rect(inner, radius=0.1)
-    shape.finish(color=GREEN, width=0.5)
+    shape.finish(color=GREEN, width=0.5, stroke_opacity=o)
     # check mark, drawn so it doesn't depend on a font having the glyph
     cx, cy = rect.x0 + 12, rect.y0 + 15
     shape.draw_polyline([(cx - 4.2, cy), (cx - 1.2, cy + 3.2), (cx + 4.8, cy - 4)])
-    shape.finish(color=GREEN, width=1.8, closePath=False, lineCap=1, lineJoin=1)
+    shape.finish(color=GREEN, width=1.8, closePath=False, lineCap=1, lineJoin=1, stroke_opacity=o)
     shape.commit()
-    page.insert_text((rect.x0 + 20, rect.y0 + 19), "SEALED", fontname="hebo", fontsize=11.5, color=GREEN)
-    page.insert_text((rect.x0 + 9, rect.y0 + 29.5), "V E R I F I E D", fontname="hebo", fontsize=6.2, color=GREEN)
+    page.insert_text((rect.x0 + 20, rect.y0 + 19), "SEALED", fontname="hebo", fontsize=11.5, color=GREEN,
+                     fill_opacity=o)
+    page.insert_text((rect.x0 + 9, rect.y0 + 29.5), "V E R I F I E D", fontname="hebo", fontsize=6.2, color=GREEN,
+                     fill_opacity=o)
     page.insert_text((rect.x0 + 9, rect.y0 + 37), sealed_at.strftime("%d-%m-%Y %H:%M UTC"), fontname="helv",
-                     fontsize=5.2, color=GREEN)
+                     fontsize=5.2, color=GREEN, fill_opacity=o)
 
 
-def add_stamp(pdf: bytes, sealed_at: datetime) -> bytes:
+def add_stamp(pdf: bytes, sealed_at: datetime, visibility: int = DEFAULT_VISIBILITY) -> bytes:
     """Draw the stamp on the last page; when that page is full, on a new last page."""
     doc = fitz.open(stream=pdf, filetype="pdf")
     page = doc[-1]
@@ -162,7 +169,7 @@ def add_stamp(pdf: bytes, sealed_at: datetime) -> bytes:
     if spot is None:
         page = doc.new_page(width=page.rect.width, height=page.rect.height)
         spot = find_spot(page)
-    _draw_stamp(page, spot, sealed_at)
+    _draw_stamp(page, spot, sealed_at, visibility)
     return doc.tobytes(garbage=3, deflate=True)
 
 

@@ -216,3 +216,26 @@ def test_the_stamp_never_covers_the_invoice_in_any_design(client, theme):
     pdf = _pdf(client, inv)
     box, others = _stamp_rect(pdf)
     assert not any(box.intersects(o) for o in others), theme
+
+
+def _stamp_alpha(pdf: bytes) -> set[float]:
+    """The opacities of the green stamp's shapes on the last page."""
+    green = tuple(round(c, 3) for c in seal.GREEN)
+    with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+        return {round(d.get("stroke_opacity") or 1.0, 2) for d in doc[-1].get_drawings()
+                if d.get("color") and tuple(round(c, 3) for c in d["color"]) == green}
+
+
+def test_stamp_visibility_can_be_chosen(client):
+    company = _company(client, "Faint BV")
+    customer = _customer(client, company)
+    assert _seal(client, _invoice(client, company, customer), visibility=5).status_code == 422
+    faint = _seal(client, _invoice(client, company, customer), visibility=30).json()
+    solid = _seal(client, _invoice(client, company, customer), visibility=100).json()
+    default = _seal(client, _invoice(client, company, customer)).json()
+    assert _stamp_alpha(_pdf(client, faint)) == {0.3}
+    assert _stamp_alpha(_pdf(client, default)) == {0.6}
+    assert _stamp_alpha(_pdf(client, solid)) == {1.0}
+    for inv in (faint, solid, default):
+        assert client.get(f"/api/invoices/{inv['id']}/seal").json()["ok"]
+    assert client.get("/api/health").json()["seal_available"] is True

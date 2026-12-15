@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Copy, FileMinus, Lock, ShieldCheck, ShieldX } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -45,6 +45,27 @@ export function SealSwitch({ sealed, disabled, onClick }: { sealed: boolean; dis
   );
 }
 
+const VISIBILITY_KEY = "docuflow.sealVisibility";
+const DEFAULT_VISIBILITY = 60;
+
+/** The stamp as it will be printed on the PDF, at the chosen visibility. */
+export function StampPreview({ visibility }: { visibility: number }) {
+  return (
+    <div className="flex items-end justify-end rounded-lg border bg-white p-3 pt-8" aria-hidden>
+      <div className="space-y-1 self-start">
+        <div className="h-1.5 w-28 rounded bg-slate-200" /><div className="h-1.5 w-20 rounded bg-slate-200" /><div className="h-1.5 w-24 rounded bg-slate-200" />
+      </div>
+      <div className="ml-auto rounded-[5px] border-[1.5px] border-[#15803d] bg-[#f0fdf4] p-[3px]" style={{ opacity: visibility / 100 }}>
+        <div className="rounded-[3px] border-[0.5px] border-[#15803d] px-2 pb-1 pt-1 text-[#15803d]">
+          <p className="flex items-center gap-1 text-[15px] font-bold leading-none"><Check className="h-4 w-4" strokeWidth={3} />SEALED</p>
+          <p className="mt-1 text-[8px] font-bold leading-none tracking-[0.35em]">VERIFIED</p>
+          <p className="mt-0.5 text-[7px] leading-none">{new Date().toLocaleDateString("nl-NL")} UTC</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** Asks before sealing: it is permanent. */
 export function SealDialog({ invoiceId, open, onOpenChange, draft, title, onSealed }: {
   invoiceId: string; open: boolean; onOpenChange: (open: boolean) => void; draft: boolean; title: string; onSealed: () => void;
@@ -52,11 +73,19 @@ export function SealDialog({ invoiceId, open, onOpenChange, draft, title, onSeal
   const [agreed, setAgreed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [visibility, setVisibility] = useState(DEFAULT_VISIBILITY);
+
+  // Remember the last visibility chosen on this device.
+  useEffect(() => {
+    const saved = Number(window.localStorage.getItem(VISIBILITY_KEY));
+    if (saved >= 20 && saved <= 100) setVisibility(saved);
+  }, []);
 
   async function seal() {
     setBusy(true); setError(null);
     try {
-      await api.post(`/invoices/${invoiceId}/seal`, { confirm: true });
+      window.localStorage.setItem(VISIBILITY_KEY, String(visibility));
+      await api.post(`/invoices/${invoiceId}/seal`, { confirm: true, visibility });
       toast.success("Invoice sealed");
       onOpenChange(false);
       onSealed();
@@ -78,6 +107,17 @@ export function SealDialog({ invoiceId, open, onOpenChange, draft, title, onSeal
           <li className="flex gap-2"><Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" /> It can never be edited, deleted, voided or unsealed. You can still record payments and send it.</li>
           <li className="flex gap-2"><FileMinus className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" /> To correct it later, make a credit note or a corrected copy. Both link back to this one.</li>
         </ul>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-sm">
+            <label htmlFor="seal-visibility" className="font-medium">Stamp visibility</label>
+            <span className="tabular-nums text-muted-foreground">{visibility}%</span>
+          </div>
+          <input id="seal-visibility" type="range" min={20} max={100} step={5} value={visibility} onChange={(e) => setVisibility(Number(e.target.value))}
+            className="w-full accent-[var(--success)]" aria-valuetext={`${visibility} percent`} />
+          <div className="flex justify-between text-xs text-muted-foreground"><span>Faint</span><span>Solid</span></div>
+          <StampPreview visibility={visibility} />
+          <p className="text-xs text-muted-foreground">Bottom right of the last page. The stamp is fixed once sealed; how light it is doesn&apos;t affect the signature.</p>
+        </div>
         <label className="flex items-start gap-2.5 rounded-lg border p-3 text-sm">
           <input type="checkbox" className="mt-0.5 h-4 w-4 accent-[var(--success)]" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
           I understand that sealing can&apos;t be undone.
